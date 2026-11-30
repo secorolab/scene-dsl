@@ -155,16 +155,18 @@ class SceneInstanceModel(ModelBase):
 
     def composing_model(self, body: URIRef, kgraph: KinematicGraphModel) -> MappedModel | None:
         """The located tree mapping of the innermost tree holding the body."""
-        tree = kgraph.tree_of.get(body)
-        if tree is None:
+        kinematic_tree = kgraph.tree_of.get(body)
+        if kinematic_tree is None:
             return None
-        holder = tree.defining_tree_by_body.get(body)
-        while holder is not None:
-            for each in self.mappings_by_target.get(holder, ()):
+        composing_tree = kinematic_tree.composed_trees.get(
+            kinematic_tree.defining_tree_by_body.get(body)
+        )
+        while composing_tree is not None:
+            for each in self.mappings_by_target.get(composing_tree.id, ()):
                 located = each.model.id in self.located
                 if located and each.mapping.target_type == URI_GEOM_TYPE_KTREE:
                     return each
-            holder = tree.composed_by.get(holder)
+            composing_tree = composing_tree.composed_by
         return None
 
     def get_body_for_resource_entity(self, name: str, graph: Graph) -> RigidBodyModel | None:

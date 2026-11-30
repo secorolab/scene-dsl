@@ -6,6 +6,8 @@ each body under the tree that defines it, every joint directed the way the walk 
 root settled it, and the bodies a graph places without articulating.
 """
 
+from collections.abc import Sequence
+
 from rdf_utils.models.vocab import (
     URI_ENV_PRED_HAS_OBJ_MODEL,
     URI_ENV_PRED_OF_OBJ,
@@ -18,6 +20,7 @@ from rdflib.namespace import split_uri
 
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri
 from scene_dsl.rdf_parser.kinematics import (
+    ComposedTree,
     KinematicGraphModel,
     KinematicTreeModel,
     RevoluteJointModel,
@@ -106,7 +109,7 @@ def _cluster(
     on_chain: set[URIRef],
     stands_for: dict[URIRef, str],
     tips: dict[URIRef, URIRef],
-    nested: dict[URIRef, tuple[URIRef, ...]],
+    composed_trees: Sequence[ComposedTree],
     lines: list,
     depth: int,
     prefix: str,
@@ -131,8 +134,18 @@ def _cluster(
                         f'{pad}  "{_frame_node(frame, body, owner)}" [label="{split_uri(frame)[1]}", '
                         f'style="rounded,dashed,filled", fillcolor="{_FILL[True]}"];'
                     )
-    for sub in nested.get(node, ()):
-        _cluster(sub, owners, on_chain, stands_for, tips, nested, lines, depth + 1, f"{path}/")
+    for composed_tree in composed_trees:
+        _cluster(
+            composed_tree.id,
+            owners,
+            on_chain,
+            stands_for,
+            tips,
+            composed_tree.composes,
+            lines,
+            depth + 1,
+            f"{path}/",
+        )
     lines.append(f"{pad}}}")
 
 
@@ -176,7 +189,7 @@ def create_dot(graph: Graph) -> str:
         owners = _owners(kgraph)
         on_chain = {body for tree in kgraph.trees for body in _chain_bodies(tree)}
         tips = {frame: body for tree in kgraph.trees for frame, body in _tip_frames(tree).items()}
-        _cluster(kgraph.id, owners, on_chain, stands_for, tips, kgraph.nested_trees, lines, 1, "")
+        _cluster(kgraph.id, owners, on_chain, stands_for, tips, kgraph.composes, lines, 1, "")
         for tree in kgraph.trees:
             _edges(tree, owners, on_chain, _tip_frames(tree), lines)
     lines.append("}")

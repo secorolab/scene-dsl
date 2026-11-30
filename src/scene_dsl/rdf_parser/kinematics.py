@@ -12,9 +12,11 @@ tree, an element one name, a tree one tree holding it. Views that overlap withou
 holding the other are reported rather than read, since the answer would be arbitrary.
 """
 
+from __future__ import annotations
+
 import math
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import pairwise
 
 import numpy as np
@@ -638,6 +640,16 @@ class _KinematicIndex:
         )
 
 
+@dataclass(eq=False)
+class ComposedTree:
+    """A tree of a component, the tree it is composed into, and the trees composed into it."""
+
+    id: URIRef
+    # each tree links back to the other, so a generated repr or eq would recurse forever
+    composed_by: ComposedTree | None = field(default=None, repr=False)
+    composes: list[ComposedTree] = field(default_factory=list, repr=False)
+
+
 @dataclass
 class _ExpandedComponent:
     """One directed component expanded from a top-level root body."""
@@ -716,7 +728,7 @@ def _expand_components(index: _KinematicIndex, graph: Graph) -> list[_ExpandedCo
     claimed_bodies = set(roots)  # reserve all roots before any component is walked
     components = [_expand_component(root, index, graph, claimed_bodies) for root in roots]
 
-    # asked of the scene, not per walk: a multi-root graph activates its joints in each
+    # checked across all roots: a joint one root's walk declares may place a body under another root
     active_joints: set[URIRef] = set()
     parent_joints: set[URIRef] = set()
     for component in components:
@@ -752,7 +764,6 @@ def _assign_chains(index: _KinematicIndex, components: list[_ExpandedComponent])
 
     for chain in index.chains:
         component = component_by_body.get(chain.root_body)
-        # rejected, not dropped: the model would claim a chain no consumer shows
         if component is None or component_by_body.get(chain.tip_body) is not component:
             raise ConstraintViolation(
                 "kinematics",
@@ -814,12 +825,12 @@ def _top_level_tree(component: _ExpandedComponent, index: _KinematicIndex) -> UR
     )
 
 
-def _nested_trees(
-    component: _ExpandedComponent, index: _KinematicIndex
-) -> tuple[dict[URIRef, URIRef], dict[URIRef, tuple[URIRef, ...]]]:
-    """The tree composing each tree, and the trees each tree composes. Trees sharing a root
-    body nest by how much each holds; the outermost hangs from the tree whose joint attached
-    that body."""
+def _composed_trees(
+    component: _ExpandedComponent, index: _KinematicIndex, top_level_tree: URIRef
+) -> dict[URIRef, ComposedTree]:
+    """Every tree of the component, linked to the tree it is composed into. Trees sharing a
+    root body nest by how much each holds; the outermost hangs from the tree whose joint
+    attached that body."""
     composed_by: dict[URIRef, URIRef] = {}
     for body in component.body_order:
         rooted = index.trees_by_root_body.get(body, set()) - index.kgraphs
@@ -854,29 +865,37 @@ def _nested_trees(
             if holder != order[-1]:
                 composed_by[order[-1]] = holder
 
-    nested: dict[URIRef, list[URIRef]] = {}
-    for tree, holder in sorted(composed_by.items(), key=lambda pair: str(pair[0])):
-        nested.setdefault(holder, []).append(tree)
-    return composed_by, {holder: tuple(trees) for holder, trees in nested.items()}
+    tree_ids = {
+        top_level_tree,
+        *component.defining_tree_by_body.values(),
+        *component.declaring_tree_by_joint.values(),
+        *composed_by,
+        *composed_by.values(),
+    }
+    composed_trees = {tree_id: ComposedTree(tree_id) for tree_id in tree_ids}
+    for tree_id, composing_tree_id in composed_by.items():
+        composed_trees[tree_id].composed_by = composed_trees[composing_tree_id]
+        composed_trees[composing_tree_id].composes.append(composed_trees[tree_id])
+    return composed_trees
 
 
 def _declaring_trees(
-    component: _ExpandedComponent, composed_by: dict[URIRef, URIRef], default: URIRef
+    component: _ExpandedComponent, composed_trees: dict[URIRef, ComposedTree], default: URIRef
 ) -> dict[URIRef, URIRef]:
     """What declares each joint and chain: the walk states a joint's tree, and a chain
     belongs to the innermost tree holding both the bodies it runs between."""
     declaring = dict(component.declaring_tree_by_joint)
     for chain in component.chains:
-        above = set()
-        tree = component.defining_tree_by_body[chain.root_body]
-        while tree is not None:
-            above.add(tree)
-            tree = composed_by.get(tree)
+        trees_holding_root = set()
+        composing_tree = composed_trees[component.defining_tree_by_body[chain.root_body]]
+        while composing_tree is not None:
+            trees_holding_root.add(composing_tree.id)
+            composing_tree = composing_tree.composed_by
 
-        tree = component.defining_tree_by_body[chain.tip_body]
-        while tree is not None and tree not in above:
-            tree = composed_by.get(tree)
-        declaring[chain.id] = default if tree is None else tree
+        composing_tree = composed_trees[component.defining_tree_by_body[chain.tip_body]]
+        while composing_tree is not None and composing_tree.id not in trees_holding_root:
+            composing_tree = composing_tree.composed_by
+        declaring[chain.id] = default if composing_tree is None else composing_tree.id
     return declaring
 
 
@@ -895,8 +914,7 @@ class KinematicTreeModel(ModelBase):
     topological_order: tuple[URIRef, ...]
     chains: tuple[KinematicChainModel, ...]
     chain_paths: dict[URIRef, tuple[URIRef, ...]]
-    nested_trees: dict[URIRef, tuple[URIRef, ...]]
-    composed_by: dict[URIRef, URIRef]
+    composed_trees: dict[URIRef, ComposedTree]
 
     def __init__(
         self,
@@ -921,8 +939,8 @@ class KinematicTreeModel(ModelBase):
         self.defining_tree_by_body = dict(component.defining_tree_by_body)
         self.chains = tuple(component.chains)
         self.chain_paths = dict(component.chain_paths)
-        self.composed_by, self.nested_trees = _nested_trees(component, index)
-        self.declaring_tree = _declaring_trees(component, self.composed_by, default=self.id)
+        self.composed_trees = _composed_trees(component, index, top_level_tree=self.id)
+        self.declaring_tree = _declaring_trees(component, self.composed_trees, default=self.id)
 
     def path(self, chain: KinematicChainModel) -> tuple[URIRef, ...]:
         """The joints of a chain, root outwards, as the walk out of this root ordered them."""
@@ -930,12 +948,15 @@ class KinematicTreeModel(ModelBase):
 
     def holds(self, tree: URIRef, element: URIRef) -> bool:
         """Whether the tree holds the element, directly or through the trees it composes."""
-        holder = (
+        tree_of_element = (
             self.defining_tree_by_body.get(element) or self.declaring_tree.get(element) or element
         )
-        while holder is not None and holder != tree:
-            holder = self.composed_by.get(holder)
-        return holder == tree
+        if tree_of_element == tree:
+            return True
+        composing_tree = self.composed_trees.get(tree_of_element)
+        while composing_tree is not None and composing_tree.id != tree:
+            composing_tree = composing_tree.composed_by
+        return composing_tree is not None
 
     def joint_pose(self, joint_id: URIRef, graph: Graph) -> RigidTransform:
         """The pose of the joint's child body on its parent body, with the joint at zero."""
@@ -1034,7 +1055,7 @@ class KinematicGraphModel(ModelBase):
 
     trees: tuple[KinematicTreeModel, ...]
     free_bodies: dict[URIRef, RigidBodyModel]
-    nested_trees: dict[URIRef, tuple[URIRef, ...]]
+    composes: tuple[ComposedTree, ...]
     anchor: FrameModel
     tree_of: dict[URIRef, KinematicTreeModel]
 
@@ -1068,9 +1089,15 @@ class KinematicGraphModel(ModelBase):
         }
 
         # A component the graph itself names is no tree below it: those bodies are its own.
-        self.nested_trees = {self.id: tuple(tree.id for tree in self.trees if tree.id != self.id)}
-        for tree in self.trees:
-            self.nested_trees.update(tree.nested_trees)
+        self.composes = tuple(
+            composed_tree
+            for tree in self.trees
+            for composed_tree in (
+                tree.composed_trees[tree.id].composes
+                if tree.id == self.id
+                else [tree.composed_trees[tree.id]]
+            )
+        )
 
     def pose_in_anchor(
         self, frame: URIRef, graph: Graph, _seen: frozenset = frozenset()

@@ -463,7 +463,7 @@ scene inst (ns=n) sx {
 
     # A body nothing joins is placed, not articulated, so no component is named for it.
     assert [_name(body) for body in kgraph.free_bodies] == ["placed"]
-    assert kgraph.nested_trees == {kgraph.id: ()}
+    assert kgraph.composes == ()
 
 
 def test_the_generated_header_compiles(tmp_path):

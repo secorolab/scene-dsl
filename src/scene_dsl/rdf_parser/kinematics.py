@@ -826,7 +826,7 @@ def _top_level_tree(component: _ExpandedComponent, index: _KinematicIndex) -> UR
 
 
 def _composed_trees(
-    component: _ExpandedComponent, index: _KinematicIndex, top_level_tree: URIRef
+    component: _ExpandedComponent, index: _KinematicIndex
 ) -> dict[URIRef, ComposedTree]:
     """Every tree of the component, linked to the tree it is composed into. Trees sharing a
     root body nest by how much each holds; the outermost hangs from the tree whose joint
@@ -866,11 +866,7 @@ def _composed_trees(
                 composed_by[order[-1]] = holder
 
     tree_ids = {
-        top_level_tree,
-        *component.defining_tree_by_body.values(),
-        *component.declaring_tree_by_joint.values(),
-        *composed_by,
-        *composed_by.values(),
+        tree for body in component.bodies for tree in index.trees_by_root_body.get(body, ())
     }
     composed_trees = {tree_id: ComposedTree(tree_id) for tree_id in tree_ids}
     for tree_id, composing_tree_id in composed_by.items():
@@ -939,7 +935,7 @@ class KinematicTreeModel(ModelBase):
         self.defining_tree_by_body = dict(component.defining_tree_by_body)
         self.chains = tuple(component.chains)
         self.chain_paths = dict(component.chain_paths)
-        self.composed_trees = _composed_trees(component, index, top_level_tree=self.id)
+        self.composed_trees = _composed_trees(component, index)
         self.declaring_tree = _declaring_trees(component, self.composed_trees, default=self.id)
 
     def path(self, chain: KinematicChainModel) -> tuple[URIRef, ...]:

@@ -229,25 +229,55 @@ def _placed_body_tree(kgraph: KinematicGraphModel, body: RigidBodyModel, graph: 
     }
 
 
+def _owning_instance(
+    tree: KinematicTreeModel, owners: list[SceneInstanceModel]
+) -> SceneInstanceModel | None:
+    """The instance whose models give the tree's bodies their inertia; several only if they agree."""
+    models_by_owner = {
+        tuple(
+            mapped.model.id if (mapped := owner.mapped_model(body, tree)) else None
+            for body in tree.topological_order
+        )
+        for owner in owners
+    }
+    if len(models_by_owner) > 1:
+        raise ConstraintViolation(
+            "kinematics",
+            f"scene instances {sorted(str(owner.id) for owner in owners)} map tree '{tree.id}' "
+            f"to different models -- its header holds one inertia per body",
+        )
+    return owners[0] if owners else None
+
+
 def build_kdl_trees(
     graph: Graph, trees: list[KinematicTreeModel], instances: list[SceneInstanceModel]
 ) -> list[dict]:
     """Read scene kinematics into the trees the KDL header is built from."""
     kgraphs = kinematic_graphs(graph, trees)
-    kgraph_of_tree = {tree.id: kgraph for kgraph in kgraphs for tree in kgraph.trees}
     instance_by_id = {instance.id: instance for instance in instances}
+    owners_by_tree: dict[URIRef, list[SceneInstanceModel]] = {}
+    for kgraph in kgraphs:
+        instance_id = graph.value(None, URI_EXEC_PRED_HAS_KINEMATICS, kgraph.id, any=False)
+        if instance_id in instance_by_id:
+            for tree in kgraph.trees:
+                owners_by_tree.setdefault(tree.id, []).append(instance_by_id[instance_id])
     result = []
     for tree in trees:
-        kgraph = kgraph_of_tree.get(tree.id)
-        instance = None
-        if kgraph is not None:
-            instance_id = graph.value(None, URI_EXEC_PRED_HAS_KINEMATICS, kgraph.id, any=False)
-            instance = instance_by_id.get(instance_id)
+        # a tree on no instance's graph belongs to the instances whose models map it
+        owners = owners_by_tree.get(tree.id) or [
+            instance
+            for instance in instances
+            if any(
+                element in instance.mappings_by_target
+                for element in (*tree.composed_trees, *tree.bodies)
+            )
+        ]
+        instance = _owning_instance(tree, owners)
         segments = []
         for child in tree.topological_order[1:]:
             parent = tree.parent[child]
             joint, transform = _joint_data(tree, parent, tree.parent_joint[child], graph)
-            mapped = instance.mapped_model(child, kgraph) if instance is not None else None
+            mapped = instance.mapped_model(child, tree) if instance is not None else None
             segments.append(
                 {
                     "name": _body_name(tree, child),

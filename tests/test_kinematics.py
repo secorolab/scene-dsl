@@ -266,8 +266,7 @@ def test_inertia_absent_from_the_scene_is_read_from_the_mapped_file(tmp_path, ki
     """MJCF angles are degrees unless its compiler says otherwise; URDF rpy is always radians."""
     [tree], graph = _parse(tmp_path, kind=kind, model=model)
     link1 = _body(tree, "link1")
-    [kgraph] = kinematic_graphs(graph, [tree])
-    mapped = SceneInstanceModel(URIRef(f"{NS}sx"), graph).mapped_model(link1, kgraph)
+    mapped = SceneInstanceModel(URIRef(f"{NS}sx"), graph).mapped_model(link1, tree)
     mass = tree.bodies[link1].mass_properties(graph, mapped)
 
     assert mass.mass == pytest.approx(0.75)
@@ -280,8 +279,7 @@ def test_a_mapped_file_that_cannot_answer_is_an_error(tmp_path):
     """The arm maps into the file, which describes no body of that name."""
     [tree], graph = _parse(tmp_path)
     base = _body(tree, "base")
-    [kgraph] = kinematic_graphs(graph, [tree])
-    mapped = SceneInstanceModel(URIRef(f"{NS}sx"), graph).mapped_model(base, kgraph)
+    mapped = SceneInstanceModel(URIRef(f"{NS}sx"), graph).mapped_model(base, tree)
 
     with pytest.raises(ConstraintViolation, match="no body named 'base'"):
         tree.bodies[base].mass_properties(graph, mapped)
@@ -293,8 +291,7 @@ def test_a_body_nothing_states_an_inertia_for_is_an_error(tmp_path):
     tip = URIRef("https://example.test/tool/tool_tip")
     graph.remove((None, URI_DYN_PRED_OF_BODY, tip))
     [tree] = kinematic_trees(graph)
-    [kgraph] = kinematic_graphs(graph, [tree])
-    mapped = SceneInstanceModel(URIRef(f"{NS}sx"), graph).mapped_model(tip, kgraph)
+    mapped = SceneInstanceModel(URIRef(f"{NS}sx"), graph).mapped_model(tip, tree)
 
     with pytest.raises(ConstraintViolation, match="nothing states the inertia"):
         tree.bodies[tip].mass_properties(graph, mapped)

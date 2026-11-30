@@ -129,7 +129,7 @@ def add_element_model(
         if isinstance(mapping, SensorMapping) and mapping.channels:
             # a model may give each observed quantity an element of its own
             for channel in mapping.channels:
-                channel_uri = URIRef(f"{mapping.uri}-{channel.measure}")
+                channel_uri = URIRef(f"{mapping.uri}/{channel.measure}")
                 graph.add((elem_model.uri, URI_EXEC_PRED_HAS_MAPPING, channel_uri))
                 graph.add((channel_uri, URI_EXEC_PRED_MAPS, target.uri))
                 graph.add((channel_uri, URI_EXEC_PRED_MODEL_ENTITY, Literal(channel.entity)))

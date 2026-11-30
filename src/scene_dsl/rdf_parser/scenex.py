@@ -26,8 +26,8 @@ from rdflib.namespace import SOSA
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, load_attr_has_config
 from scene_dsl.rdf_parser.kinematics import (
     MAPPABLE_TYPES,
-    KinematicGraphModel,
     KinematicMapping,
+    KinematicTreeModel,
     MappedModel,
     RigidBodyModel,
     get_kinematic_mapping,
@@ -140,14 +140,17 @@ class SceneInstanceModel(ModelBase):
             if (each.model.id, DCTERMS.source, None) in graph
         }
 
-    def mapped_model(self, body: URIRef, kgraph: KinematicGraphModel) -> MappedModel | None:
+    def mapped_model(
+        self, body: URIRef, kinematic_tree: KinematicTreeModel | None
+    ) -> MappedModel | None:
         """The mapping of the body, else its composing model's."""
         own = self.mappings_by_target.get(body)
-        return own[0] if own else self.composing_model(body, kgraph)
+        return own[0] if own else self.composing_model(body, kinematic_tree)
 
-    def composing_model(self, body: URIRef, kgraph: KinematicGraphModel) -> MappedModel | None:
+    def composing_model(
+        self, body: URIRef, kinematic_tree: KinematicTreeModel | None
+    ) -> MappedModel | None:
         """The located tree mapping of the innermost tree holding the body."""
-        kinematic_tree = kgraph.tree_of.get(body)
         if kinematic_tree is None:
             return None
         for holding_tree in kinematic_tree.trees_holding(body):

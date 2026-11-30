@@ -942,16 +942,17 @@ class KinematicTreeModel(ModelBase):
         """The joints of a chain, root outwards, as the walk out of this root ordered them."""
         return self.chain_paths[chain.id]
 
-    def holds(self, tree: URIRef, element: URIRef) -> bool:
-        """Whether the tree holds the element, directly or through the trees it composes."""
+    def trees_holding(self, element: URIRef) -> Iterator[ComposedTree]:
+        """The trees holding the element, innermost first."""
         tree_of_element = (
             self.defining_tree_by_body.get(element) or self.declaring_tree.get(element) or element
         )
         composed_tree = self.composed_trees.get(tree_of_element)
-        return tree_of_element == tree or (
-            composed_tree is not None
-            and any(composing_tree.id == tree for composing_tree in composed_tree.composing_trees())
-        )
+        return composed_tree.composing_trees() if composed_tree is not None else iter(())
+
+    def holds(self, tree: URIRef, element: URIRef) -> bool:
+        """Whether the tree holds the element, directly or through the trees it composes."""
+        return element == tree or any(holding.id == tree for holding in self.trees_holding(element))
 
     def joint_pose(self, joint_id: URIRef, graph: Graph) -> RigidTransform:
         """The pose of the joint's child body on its parent body, with the joint at zero."""

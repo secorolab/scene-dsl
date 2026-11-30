@@ -122,11 +122,8 @@ class SceneInstanceModel(ModelBase):
             agent_id = graph.value(modelled_id, URI_AGN_PRED_OF_AGN)
             sensors = self.agent_sensors.setdefault(agent_id, {})
             for sensor_id in graph.objects(modelled_id, SOSA.hosts):
-                sensor_type = (
-                    CameraModel
-                    if (sensor_id, RDF.type, URI_SENS_TYPE_CAMERA) in graph
-                    else SensorModel
-                )
+                is_camera = (sensor_id, RDF.type, URI_SENS_TYPE_CAMERA) in graph
+                sensor_type = CameraModel if is_camera else SensorModel
                 sensors[sensor_id] = sensor_type(sensor_id, graph, self.agent_models[agent_id])
 
         self.mappings = [
@@ -158,13 +155,8 @@ class SceneInstanceModel(ModelBase):
         kinematic_tree = kgraph.tree_of.get(body)
         if kinematic_tree is None:
             return None
-        body_tree = kinematic_tree.composed_trees.get(
-            kinematic_tree.defining_tree_by_body.get(body)
-        )
-        if body_tree is None:
-            return None
-        for composing_tree in body_tree.composing_trees():
-            for each in self.mappings_by_target.get(composing_tree.id, ()):
+        for holding_tree in kinematic_tree.trees_holding(body):
+            for each in self.mappings_by_target.get(holding_tree.id, ()):
                 located = each.model.id in self.located
                 if located and each.mapping.target_type == URI_GEOM_TYPE_KTREE:
                     return each

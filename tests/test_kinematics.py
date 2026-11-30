@@ -453,7 +453,7 @@ scene inst (ns=n) sx {
     )
     scenex = scenex_metamodel().model_from_file(str(tmp_path / "g.scenex"))
     graph = create_scenex_model_graph(model=scenex)
-    [kgraph] = kinematic_graphs(graph, kinematic_trees(graph))
+    [kgraph] = kinematic_graphs(graph)
 
     [tree] = kgraph.trees
     assert _name(tree.id) == "g"
@@ -643,7 +643,7 @@ scene inst (ns=n) sx {
 """
     )
     graph = create_scenex_model_graph(scenex_metamodel().model_from_file(tmp_path / "p.scenex"))
-    [kgraph] = kinematic_graphs(graph, kinematic_trees(graph))
+    [kgraph] = kinematic_graphs(graph)
 
     pose = kgraph.pose_in_anchor(URIRef(f"{NS}g/object/object_origin"))
     assert np.allclose(pose.translation, (-0.9, 1.8, 0.77))
@@ -675,7 +675,7 @@ def test_a_frame_whose_own_pose_has_a_sampled_part_has_a_sampled_pose(
 
 def test_a_mount_is_the_fixed_joint_a_body_hangs_by(tmp_path):
     graph = _graph(tmp_path)
-    [kgraph] = kinematic_graphs(graph, kinematic_trees(graph))
+    [kgraph] = kinematic_graphs(graph)
     [tree] = kgraph.trees
 
     mount = kgraph.mount(_body(tree, "tool_base"))

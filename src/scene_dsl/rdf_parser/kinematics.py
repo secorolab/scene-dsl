@@ -143,7 +143,6 @@ MAPPABLE_TYPES = {URI_GEOM_TYPE_RIGID_BODY, URI_GEOM_TYPE_KTREE}
 
 @dataclass
 class KinematicMapping:
-    id: URIRef
     target_id: URIRef
     target_type: URIRef
     entity: str | None = None
@@ -169,11 +168,10 @@ def get_kinematic_mapping(mapping_id: URIRef, graph: Graph) -> KinematicMapping:
         if not isinstance(entity, str):
             raise TypeError(f"mapping '{mapping_id}' entity must be a string")
 
-    return KinematicMapping(mapping_id, target_uri, target_types.pop(), entity=entity)
+    return KinematicMapping(target_uri, target_types.pop(), entity=entity)
 
 
 def load_attr_kinematic_mappings(graph: Graph, model: ModelBase, **kwargs: object) -> None:
-    """Load the model's body and tree mappings, skipping sensor mappings."""
     mappings = []
     targets = set()
     for mapping_id in graph.objects(model.id, URI_EXEC_PRED_HAS_MAPPING):
@@ -298,18 +296,17 @@ def sampled_pose_of(frame: URIRef, graph: Graph) -> SampledPose | None:
         _, coords = next(get_pose_coords(graph, [PoseModel(pose_id=pose, graph=graph)]))
         for coord in coords:
             position_coord, orientation_coord = coord.position_coord, coord.orientation_coord
-            position_sampled = URI_DISTRIB_TYPE_SAMPLED_QUANTITY in position_coord.types
-            orientation_sampled = URI_DISTRIB_TYPE_SAMPLED_QUANTITY in orientation_coord.types
-            if URI_GEOM_TYPE_VECTOR_XYZ not in position_coord.types or not (
-                position_sampled or orientation_sampled
-            ):
+            if URI_GEOM_TYPE_VECTOR_XYZ not in position_coord.types:
                 continue
             position = get_coord_vectorxyz(position_coord, graph)
             orientation = get_orientation_coord_vals(orientation_coord, graph)
             if position is not None and orientation is not None:
                 continue
-            if (position is None and not position_sampled) or (
-                orientation is None and not orientation_sampled
+            if (
+                position is None and URI_DISTRIB_TYPE_SAMPLED_QUANTITY not in position_coord.types
+            ) or (
+                orientation is None
+                and URI_DISTRIB_TYPE_SAMPLED_QUANTITY not in orientation_coord.types
             ):
                 continue
             unit = graph.value(position_coord.id, URI_QUDT_PRED_UNIT)
@@ -376,9 +373,7 @@ class RigidBodyModel(ModelBase):
 
     def pose_by_frame(self, graph: Graph) -> dict[URIRef, RigidTransform | SampledPose]:
         """Every frame of the body that has a pose, with that pose on the body, or sampled."""
-        poses: dict[URIRef, RigidTransform | SampledPose] = {
-            self.root_frame.id: RigidTransform.identity()
-        }
+        poses = {self.root_frame.id: RigidTransform.identity()}
         for frame in self.frames - {self.root_frame.id}:
             pose = sampled_pose_of(frame, graph) or get_transform_between_frames(
                 frame, self.root_frame.id, graph, reverse=True
@@ -1059,7 +1054,7 @@ class KinematicGraphModel(ModelBase):
         self,
         kgraph_id: URIRef,
         graph: Graph,
-        trees: list[KinematicTreeModel],
+        trees: list[KinematicTreeModel] | None = None,
         placement_graph: Graph | None = None,
     ) -> None:
         super().__init__(node_id=kgraph_id, graph=graph)
@@ -1076,7 +1071,8 @@ class KinematicGraphModel(ModelBase):
         self.anchor = FrameModel(anchor, graph)
 
         roots = root_bodies(self.id, graph)
-        self.trees = tuple(tree for tree in trees if tree.root in roots)
+        built = kinematic_trees(graph) if trees is None else trees
+        self.trees = tuple(tree for tree in built if tree.root in roots)
         self.tree_of = {body: tree for tree in self.trees for body in tree.bodies}
 
         # a jointed body belongs to its tree; the rest are placed, not articulated
@@ -1117,19 +1113,8 @@ class KinematicGraphModel(ModelBase):
             in_root = get_transform_between_frames(frame, root_frame, graph, reverse=True)
         else:
             return None
-        if in_root is None:
+        if in_root is None or root_frame in roots_being_placed:
             return None
-        root_in_anchor = self._place_root(root_frame, roots_being_placed)
-        return None if root_in_anchor is None else root_in_anchor * in_root
-
-    def _place_root(
-        self, root_frame: URIRef, roots_being_placed: frozenset[URIRef]
-    ) -> RigidTransform | None:
-        """A tree's or free body's root in the anchor, through the frame it is posed against."""
-        # a root reached again while it is being placed is a cycle of poses, not a placement
-        if root_frame in roots_being_placed:
-            return None
-        graph = self.placement_graph
         posed_against = relation_neighbors(
             root_frame, URI_GEOM_TYPE_POSE, graph, reverse=False
         ) + relation_neighbors(root_frame, URI_GEOM_TYPE_POSE, graph, reverse=True)
@@ -1137,12 +1122,11 @@ class KinematicGraphModel(ModelBase):
             neighbour_in_anchor = self.pose_in_anchor(
                 neighbour, roots_being_placed=roots_being_placed | {root_frame}
             )
-            if neighbour_in_anchor is None:
-                continue
-            root_in_neighbour = get_transform_between_frames(
-                root_frame, neighbour, graph, reverse=True
-            )
-            return neighbour_in_anchor * root_in_neighbour
+            if neighbour_in_anchor is not None:
+                root_in_neighbour = get_transform_between_frames(
+                    root_frame, neighbour, graph, reverse=True
+                )
+                return neighbour_in_anchor * root_in_neighbour * in_root
         return None
 
     def mount(self, body: URIRef) -> Mount | None:
@@ -1158,9 +1142,13 @@ class KinematicGraphModel(ModelBase):
 
 
 def kinematic_graphs(
-    graph: Graph, trees: list[KinematicTreeModel], placement_graph: Graph | None = None
+    graph: Graph,
+    trees: list[KinematicTreeModel] | None = None,
+    placement_graph: Graph | None = None,
 ) -> list[KinematicGraphModel]:
-    """Every kinematic graph the scene declares, built over the scene's `kinematic_trees`."""
+    """Every kinematic graph the scene declares, with the trees below each already built."""
+    if trees is None:
+        trees = kinematic_trees(graph)
     return [
         KinematicGraphModel(kgraph_id, graph, trees, placement_graph)
         for kgraph_id in sorted(uris(graph.subjects(RDF.type, URI_GEOM_TYPE_KGRAPH)), key=str)

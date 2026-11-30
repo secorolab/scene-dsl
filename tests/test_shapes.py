@@ -24,7 +24,7 @@ from textx.exceptions import TextXSyntaxError
 from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.ktree import add_body
 from scene_dsl.rdf.scenex import create_scenex_model_graph
-from scene_dsl.rdf_parser.kinematics import RigidBodyModel, kinematic_graphs, kinematic_trees
+from scene_dsl.rdf_parser.kinematics import RigidBodyModel, kinematic_graphs
 from scene_dsl.rdf_parser.shapes import PrimitiveShapeType, ShapeModel, ShapeRole
 
 from .test_common import MODELS_DIR
@@ -60,8 +60,7 @@ ktree (ns=n) t {{ root: <b.f>
 
 def test_example_shapes_read_back_as_authored():
     model = scenex_metamodel().model_from_file(str(MODELS_DIR / "lab.scenex"))
-    graph = create_scenex_model_graph(model)
-    [kgraph] = kinematic_graphs(graph, kinematic_trees(graph))
+    [kgraph] = kinematic_graphs(create_scenex_model_graph(model))
     trees_bodies = (body for tree in kgraph.trees for body in tree.bodies.values())
     bodies = [*kgraph.free_bodies.values(), *trees_bodies]
     shapes = {split_uri(s.id)[1]: s for body in bodies for s in body.shapes}

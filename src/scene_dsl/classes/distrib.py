@@ -69,7 +69,7 @@ class Distribution(IHasNamespaceDeclare):
     def __init__(self, parent, ns, name, spec) -> None:
         super().__init__(parent=parent, ns=ns, name=name)
         self.spec = spec
-        # checked here, not in the spec: textX builds the spec first, before this has a name
+        # textX builds the spec before this distribution, so only here can an error name it
         kind = type(spec).__name__
         if isinstance(spec, (UniformDistribution, NormalDistribution)) and spec.dimension < 1:
             raise ValueError(f"{self} ({kind}): dimension not positive {spec.dimension}")

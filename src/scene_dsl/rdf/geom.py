@@ -140,16 +140,16 @@ def add_position_coord(
     graph.add(triple=(pos_coord_uri, URI_QUDT_PRED_UNIT, LENGTH_UNITS[unit]))
 
 
-def add_orientation_coord(graph: Graph, pose: PoseSpec) -> None:
+def add_orientation_coord(graph: Graph, pose: PoseSpec, wrt: Frame) -> None:
     graph.add(triple=(pose.orientation_uri, RDF.type, URI_GEOM_TYPE_ORIENT))
     graph.add(triple=(pose.orientation_uri, URI_QUDT_PRED_QUANTITY_KIND, URI_QUDT_QK_ANGLE))
     graph.add(triple=(pose.orientation_uri, URI_GEOM_PRED_OF, pose.of_frame.uri))
-    graph.add(triple=(pose.orientation_uri, URI_GEOM_PRED_WRT, pose.wrt.uri))
+    graph.add(triple=(pose.orientation_uri, URI_GEOM_PRED_WRT, wrt.uri))
 
     graph.add(triple=(pose.orientation_coord_uri, RDF.type, URI_GEOM_TYPE_ORIENT_COORD))
     graph.add(triple=(pose.orientation_coord_uri, RDF.type, URI_GEOM_TYPE_ORIENT_REF))
     graph.add(triple=(pose.orientation_coord_uri, URI_GEOM_PRED_OF_ORIENT, pose.orientation_uri))
-    graph.add(triple=(pose.orientation_coord_uri, URI_GEOM_PRED_SEEN_BY, pose.wrt.uri))
+    graph.add(triple=(pose.orientation_coord_uri, URI_GEOM_PRED_SEEN_BY, wrt.uri))
 
     orientation = pose.orientation
     spec = orientation.spec
@@ -226,12 +226,13 @@ def add_orientation_coord(graph: Graph, pose: PoseSpec) -> None:
 
 
 def add_pose(graph: Graph, pose: PoseSpec) -> None:
-    if pose.of_frame.uri == pose.wrt.uri:
+    wrt = pose.wrt or pose.of_frame.default_frame
+    if pose.of_frame.uri == wrt.uri:
         raise ValueError(f"PoseSpec '{pose.name}' has same URI for 'of' and 'wrt' frames")
 
     graph.add((pose.uri, RDF.type, URI_GEOM_TYPE_POSE))
     graph.add((pose.uri, URI_GEOM_PRED_OF, pose.of_frame.uri))
-    graph.add((pose.uri, URI_GEOM_PRED_WRT, pose.wrt.uri))
+    graph.add((pose.uri, URI_GEOM_PRED_WRT, wrt.uri))
     graph.add((pose.uri, RDF.type, URI_GEOM_TYPE_POSITION_REF))
     graph.add((pose.uri, URI_GEOM_PRED_OF_POSITION, pose.position_uri))
     graph.add((pose.uri, RDF.type, URI_GEOM_TYPE_ORIENT_REF))
@@ -239,17 +240,17 @@ def add_pose(graph: Graph, pose: PoseSpec) -> None:
     graph.add((pose.uri_coord, RDF.type, URI_GEOM_TYPE_POSE_REF))
     graph.add((pose.uri_coord, URI_GEOM_PRED_OF_POSE, pose.uri))
     graph.add((pose.uri_coord, RDF.type, URI_GEOM_TYPE_POSE_COORD))
-    graph.add((pose.uri_coord, URI_GEOM_PRED_SEEN_BY, pose.wrt.uri))
+    graph.add((pose.uri_coord, URI_GEOM_PRED_SEEN_BY, wrt.uri))
 
     add_position_coord(
         graph=graph,
         pos_uri=pose.position_uri,
         pos_coord_uri=pose.position_coord_uri,
-        as_seen_by=pose.wrt.uri,
+        as_seen_by=wrt.uri,
         of_uri=pose.of_frame.origin_uri,
-        wrt_uri=pose.wrt.origin_uri,
+        wrt_uri=wrt.origin_uri,
         position_spec=pose.position_spec,
         unit=pose.length_unit,
     )
 
-    add_orientation_coord(graph=graph, pose=pose)
+    add_orientation_coord(graph=graph, pose=pose, wrt=wrt)

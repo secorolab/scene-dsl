@@ -96,8 +96,8 @@ class PoseSpec(IHasNamespace):
     position_spec: FloatVector | DistributionRef
     length_unit: str
     orientation: OrientationCoord
+    wrt: Frame | None
 
-    wrt: Frame
     _uri: URIRef | None
     _uri_coord: URIRef | None
     _position_uri: URIRef | None

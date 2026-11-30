@@ -10,7 +10,7 @@ FrameAxis: '<' frame=[Frame|FQN] '>' '.' axis=Axis ;
 
 PoseSpec:
 'pose' name=IRI_TRUNK '{'
-    'wrt' ':' '<' wrt=[Frame|FQN] '>'
+    ('wrt' ':' '<' wrt=[Frame|FQN] '>')?
     'xyz' ':' position_spec=PositionSpec
     length_unit=LengthUnit
     'orientation' ':' orientation=OrientationCoord

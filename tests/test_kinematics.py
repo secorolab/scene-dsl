@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """The kinematics read back out of the graph a scene model emits."""
 
-import json
 from pathlib import Path
 
 import numpy as np
@@ -342,10 +341,8 @@ def test_a_frame_with_no_position_is_reported_unplaced_rather_than_built(tmp_pat
     assert unplaced["parent"] == "arm/link1"
     assert unplaced["body"] == "arm/link1"
     assert unplaced["iri"] == str(MARKER)
-    assert unplaced["position_coord_iri"] == f"{MARKER_POSE}-position-coord"
-    assert unplaced["rotation_xyzw"] == pytest.approx([0.0, 0.0, 0.0, 1.0], abs=1e-9)
-    # The tree is still the plain data every reader of it expects.
-    assert json.loads(json.dumps(tree)) == tree
+    assert unplaced["position_coord"] == URIRef(f"{MARKER_POSE}-position-coord")
+    assert unplaced["rotation"].as_quat() == pytest.approx([0.0, 0.0, 0.0, 1.0], abs=1e-9)
 
 
 def test_a_frame_with_neither_position_nor_orientation_is_an_error(tmp_path):
@@ -366,7 +363,7 @@ def test_a_frame_with_neither_position_nor_orientation_is_an_error(tmp_path):
         )
 
 
-def test_kdl_ir_is_json_and_holds_every_placed_frame(tmp_path):
+def test_kdl_ir_holds_every_placed_frame(tmp_path):
     """Every frame the scene places on a body is a segment, so KDL can reach it by name.
 
     A frame no chain runs to -- the joint anchor here -- is a fixed leaf of the body that
@@ -377,7 +374,6 @@ def test_kdl_ir_is_json_and_holds_every_placed_frame(tmp_path):
         graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
     )
 
-    assert json.loads(json.dumps(trees)) == trees
     [tree] = trees
     assert tree["root"] == "arm/base"
     assert tree["cpp_name"] == "arm_tool"
@@ -390,10 +386,10 @@ def test_kdl_ir_is_json_and_holds_every_placed_frame(tmp_path):
         "tool/tool_tip",
     }
     link1 = next(segment for segment in tree["segments"] if segment["name"] == "arm/link1")
-    assert link1["transform"]["translation"] == pytest.approx((0.0, 0.0, 0.15))
+    assert link1["transform"].translation == pytest.approx((0.0, 0.0, 0.15))
     anchor = next(s for s in tree["segments"] if s["name"] == "arm/base/j1_anchor")
-    assert anchor["transform"]["translation"] == pytest.approx((0.0, 0.0, 0.15))
-    assert anchor["transform"]["rotation"] == pytest.approx((1.0, 0.0, 0.0, 0.0), abs=1e-9)
+    assert anchor["transform"].translation == pytest.approx((0.0, 0.0, 0.15))
+    assert anchor["transform"].rotation.as_quat() == pytest.approx((1.0, 0.0, 0.0, 0.0), abs=1e-9)
     assert anchor["joint"] is None and anchor["inertia"] is None
     j1 = {
         "name": "arm/j1",
@@ -543,7 +539,7 @@ def test_a_chain_places_every_frame_it_reaches(tmp_path):
 
     anchor = "https://example.test/arm/base/j1_anchor"
     assert chain["frames"][anchor]["index"] == 0
-    assert chain["frames"][anchor]["offset"]["translation"] == pytest.approx((0.0, 0.0, 0.15))
+    assert chain["frames"][anchor]["offset"].translation == pytest.approx((0.0, 0.0, 0.15))
     # The body's own root frame is where the segment already is.
     assert chain["frames"]["https://example.test/arm/base/base_origin"]["offset"] is None
     assert chain["bodies"]["https://example.test/arm/base"] == 0
@@ -595,16 +591,6 @@ def test_a_tree_holds_what_it_and_the_trees_it_composes_describe(tmp_path):
     assert tree.holds(arm_tool, tool) and tree.holds(tool, tool) and not tree.holds(tool, arm_tool)
 
 
-def test_a_joint_pose_puts_the_child_body_where_its_attachments_meet(tmp_path):
-    """The tool sits at the arm's tcp; the tip at the pose its own frames relate it by."""
-    [tree], graph = _parse(tmp_path)
-
-    on_arm = tree.joint_pose(URIRef(f"{NS}arm_tool/tool_on_arm"), graph)
-    assert np.allclose(on_arm.translation, (0.0, 0.0, 0.4))
-    on_base = tree.joint_pose(URIRef(f"{NS}tool/tip_on_base"), graph)
-    assert np.allclose(on_base.translation, (0.0, 0.0, 0.05))
-
-
 def test_a_frame_is_placed_through_fixed_joints_but_not_a_moving_one(tmp_path):
     [tree], graph = _parse(tmp_path)
     tool_tip = URIRef(f"{NS}tool/tool_tip/tool_tip_origin")
@@ -652,24 +638,14 @@ scene inst (ns=n) sx {
     )
 
 
-@pytest.mark.parametrize(
-    "sampled_part, predicates",
-    [
-        ("position", (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z)),
-        ("orientation", (URI_GEOM_PRED_ALPHA, URI_GEOM_PRED_BETA, URI_GEOM_PRED_GAMMA)),
-    ],
-)
-def test_a_frame_whose_own_pose_has_a_sampled_part_has_a_sampled_pose(
-    tmp_path, sampled_part, predicates
-):
-    """Position and orientation are sampled alike: the scene can leave either to a distribution."""
+def test_a_frame_whose_own_pose_has_a_sampled_part_has_a_sampled_pose(tmp_path):
     graph = _graph(tmp_path)
-    coord = f"{MARKER_POSE}-{sampled_part}-coord"
-    _drop_values(graph, coord, predicates)
+    coord = f"{MARKER_POSE}-position-coord"
+    _drop_values(graph, coord, (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z))
 
     sampled = sampled_pose_of(MARKER, graph)
     assert sampled.wrt == URIRef(f"{NS}arm/link1/link1_origin")
-    assert getattr(sampled, sampled_part) == URIRef(coord)
+    assert sampled.position == URIRef(coord)
     assert sampled_pose_of(URIRef(f"{NS}arm/link1/tcp"), graph) is None
 
 

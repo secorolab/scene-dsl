@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import numpy as np
 from rdf_utils.constraints import ConstraintViolation
+from rdf_utils.models.vocab import URI_EXEC_PRED_HAS_KINEMATICS
 from rdf_utils.naming import get_valid_var_name
 from rdflib import Graph, URIRef
 from rdflib.namespace import split_uri
-from scipy.spatial.transform import RigidTransform
 
 from scene_dsl.rdf_parser.kinematics import (
     KinematicGraphModel,
@@ -30,35 +30,12 @@ def _declared_name(tree: KinematicTreeModel, uri: URIRef) -> str:
     return f"{split_uri(tree.declaring_tree[uri])[1]}/{split_uri(uri)[1]}"
 
 
-def _transform_data(transform: RigidTransform) -> dict:
-    return {
-        "rotation": transform.rotation.as_quat().tolist(),
-        "translation": transform.translation.tolist(),
-    }
-
-
-def _inertia_data(
-    tree: KinematicTreeModel,
-    body: URIRef,
-    graph: Graph,
-    instance: SceneInstanceModel | None,
-    kgraph: KinematicGraphModel | None,
-) -> dict:
-    mapped = instance.mapped_model(body, kgraph) if instance is not None else None
-    inertia = tree.bodies[body].mass_properties(graph, mapped)
-    return {
-        "mass": float(inertia.mass),
-        "com": [float(value) for value in inertia.com],
-        "tensor": [[float(value) for value in row] for row in inertia.tensor],
-    }
-
-
 def _joint_data(
     tree: KinematicTreeModel, parent: URIRef, joint_id: URIRef, graph: Graph
 ) -> tuple[dict, dict]:
     """The KDL joint and child segment pose for one directed graph joint."""
     joint = tree.joints[joint_id]
-    transform = _transform_data(tree.joint_pose(joint_id, graph))
+    transform = tree.joint_pose(joint_id, graph)
     if not isinstance(joint, RevoluteJointModel):
         return {
             "name": _declared_name(tree, joint.id),
@@ -74,8 +51,8 @@ def _joint_data(
         {
             "name": _declared_name(tree, joint.id),
             "iri": str(joint.id),
-            "origin": parent_attachment.translation.tolist(),
-            "axis": parent_attachment.rotation.apply(axis).tolist(),
+            "origin": parent_attachment.translation,
+            "axis": parent_attachment.rotation.apply(axis),
             "rotor_inertia": joint.rotor_inertia,
         },
         transform,
@@ -85,7 +62,13 @@ def _joint_data(
 def _body_frame_segments(
     body_name: str, model: RigidBodyModel, graph: Graph
 ) -> tuple[list[dict], dict[URIRef, str], list[dict]]:
-    """A fixed KDL leaf and name for each frame placed on the body; sampled frames unplaced."""
+    """A fixed KDL leaf for every frame the scene places on one body, and the name each got.
+
+    A frame is where something is, so the tree has to hold it: a solver reaches one by name
+    only if a segment stands for it. The body's root frame is where the body's own segment
+    already is, so it names that rather than a leaf of its own. A frame whose position holds
+    no numbers is returned unplaced instead, with the segment it would hang off.
+    """
     names: dict[URIRef, str] = {model.root_frame.id: body_name}
     segments = []
     sampled = {}
@@ -102,7 +85,7 @@ def _body_frame_segments(
                 "iri": str(frame),
                 "parent": body_name,
                 "joint": None,
-                "transform": _transform_data(pose),
+                "transform": pose,
                 "inertia": None,
             }
         )
@@ -127,9 +110,8 @@ def _body_frame_segments(
                 "iri": str(frame),
                 "parent": names[sampled_pose.wrt],
                 "body": body_name,
-                # x, y, z, w, the order `KDL::Rotation::Quaternion` takes.
-                "rotation_xyzw": sampled_pose.orientation.as_quat().tolist(),
-                "position_coord_iri": str(sampled_pose.position),
+                "rotation": sampled_pose.orientation,
+                "position_coord": sampled_pose.position,
             }
         )
     return segments, names, unplaced
@@ -250,28 +232,22 @@ def _placed_body_tree(kgraph: KinematicGraphModel, body: RigidBodyModel, graph: 
 def build_kdl_trees(
     graph: Graph, trees: list[KinematicTreeModel], instances: list[SceneInstanceModel]
 ) -> list[dict]:
-    """Read scene kinematics into a JSON-serializable representation."""
+    """Read scene kinematics into the trees the KDL header is built from."""
     kgraphs = kinematic_graphs(graph, trees)
     kgraph_of_tree = {tree.id: kgraph for kgraph in kgraphs for tree in kgraph.trees}
-    instance_by_kgraph = {}
-    for instance in instances:
-        if instance.kgraph is None:
-            continue
-        other = instance_by_kgraph.setdefault(instance.kgraph, instance)
-        if other is not instance:
-            raise ConstraintViolation(
-                "kinematics",
-                f"scene instances '{other.id}' and '{instance.id}' both stand on kinematic graph "
-                f"'{instance.kgraph}' -- a graph's models come from one instance",
-            )
+    instance_by_id = {instance.id: instance for instance in instances}
     result = []
     for tree in trees:
         kgraph = kgraph_of_tree.get(tree.id)
-        instance = instance_by_kgraph.get(kgraph.id) if kgraph is not None else None
+        instance = None
+        if kgraph is not None:
+            instance_id = graph.value(None, URI_EXEC_PRED_HAS_KINEMATICS, kgraph.id, any=False)
+            instance = instance_by_id.get(instance_id)
         segments = []
         for child in tree.topological_order[1:]:
             parent = tree.parent[child]
             joint, transform = _joint_data(tree, parent, tree.parent_joint[child], graph)
+            mapped = instance.mapped_model(child, kgraph) if instance is not None else None
             segments.append(
                 {
                     "name": _body_name(tree, child),
@@ -279,7 +255,7 @@ def build_kdl_trees(
                     "parent": _body_name(tree, parent),
                     "joint": joint,
                     "transform": transform,
-                    "inertia": _inertia_data(tree, child, graph, instance, kgraph),
+                    "inertia": tree.bodies[child].mass_properties(graph, mapped),
                 }
             )
 

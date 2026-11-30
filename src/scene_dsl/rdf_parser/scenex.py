@@ -12,7 +12,6 @@ from rdf_utils.models.vocab import (
     URI_ENV_PRED_OF_OBJ,
     URI_ENV_TYPE_MOD_OBJ,
     URI_EXEC_PRED_HAS_CONFIG,
-    URI_EXEC_PRED_HAS_KINEMATICS,
     URI_EXEC_PRED_HAS_MAPPING,
     URI_EXEC_PRED_HAS_MODELLED_AGN,
     URI_EXEC_PRED_HAS_MODELLED_OBJ,
@@ -56,7 +55,6 @@ class SceneInstanceModel(ModelBase):
     mappings: list[MappedModel]
     mappings_by_target: dict[URIRef, list[MappedModel]]
     located: set[URIRef]
-    kgraph: URIRef | None
 
     def __init__(
         self,
@@ -84,9 +82,6 @@ class SceneInstanceModel(ModelBase):
             )
         self.scene_model = (
             SceneModel(graph=graph, scene_id=scene_id) if scene_model is None else scene_model
-        )
-        self.kgraph = ensure_one_obj_uri(
-            graph=graph, subject=self.id, predicate=URI_EXEC_PRED_HAS_KINEMATICS
         )
 
         model_loader = ModelLoader()

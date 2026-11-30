@@ -8,17 +8,10 @@ root settled it, and the bodies a graph places without articulating.
 
 from collections.abc import Sequence
 
-from rdf_utils.models.vocab import (
-    URI_ENV_PRED_HAS_OBJ_MODEL,
-    URI_ENV_PRED_OF_OBJ,
-    URI_ENV_TYPE_MOD_OBJ,
-    URI_EXEC_PRED_HAS_MAPPING,
-    URI_EXEC_PRED_MAPS,
-)
-from rdflib import Graph, URIRef
+from rdf_utils.models.vocab import URI_EXEC_TYPE_SCENE_INST
+from rdflib import RDF, Graph, URIRef
 from rdflib.namespace import split_uri
 
-from scene_dsl.rdf_parser.common import ensure_one_obj_uri
 from scene_dsl.rdf_parser.kinematics import (
     ComposedTree,
     KinematicGraphModel,
@@ -26,9 +19,9 @@ from scene_dsl.rdf_parser.kinematics import (
     RevoluteJointModel,
     kinematic_graphs,
     kinematic_trees,
-    typed,
     uris,
 )
+from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 
 _FILL = {True: "#e8f0fe", False: "#ffffff"}  # keyed by 'is on a serial chain'
 
@@ -47,21 +40,17 @@ def _frame_node(frame: URIRef, body: URIRef, owner: URIRef) -> str:
 
 
 def _stands_for(graph: Graph) -> dict[URIRef, str]:
-    """The scene object each body stands for, where a model maps one to it.
-
-    Body <- mapping <- model <- the modelled object naming it, which is the only way round:
-    a mapping states what it maps, and the object states what models it.
-    """
-    labels = {}
-    for modelled in typed(graph.subjects(URI_ENV_PRED_OF_OBJ, None), URI_ENV_TYPE_MOD_OBJ, graph):
-        obj = ensure_one_obj_uri(graph=graph, subject=modelled, predicate=URI_ENV_PRED_OF_OBJ)
-        for model in uris(graph.objects(modelled, URI_ENV_PRED_HAS_OBJ_MODEL)):
-            mappings = tuple(uris(graph.objects(modelled, URI_EXEC_PRED_HAS_MAPPING)))
-            for mapping in mappings or uris(graph.objects(model, URI_EXEC_PRED_HAS_MAPPING)):
-                for body in uris(graph.objects(mapping, URI_EXEC_PRED_MAPS)):
-                    if obj is not None:
-                        labels[body] = split_uri(obj)[1]
-    return labels
+    """The scene object each body stands for, where a model maps one to it."""
+    instances = [
+        SceneInstanceModel(instance_id, graph)
+        for instance_id in uris(graph.subjects(RDF.type, URI_EXEC_TYPE_SCENE_INST))
+    ]
+    return {
+        each.mapping.target_id: split_uri(each.element)[1]
+        for instance in instances
+        for each in instance.mappings
+        if each.element in instance.object_models
+    }
 
 
 def _label(body: URIRef, stands_for: dict[URIRef, str]) -> str:

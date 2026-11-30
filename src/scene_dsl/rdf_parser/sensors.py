@@ -43,31 +43,26 @@ def get_update_rate(graph: Graph, model: ModelBase) -> float:
 
 
 class SensorModel(ModelBase):
-    """A sensor an agent hosts, with the model entity that is it or that measures each quantity
-    it observes."""
+    """A sensor an agent hosts, with the model entity standing for it or for each quantity it
+    observes."""
 
     frame: URIRef
     update_rate: float
     observes: set[URIRef]
-    entity: str | None
-    entities: dict[URIRef, str]
+    entities: dict[URIRef, str]  # keyed by the sensor itself or an observed quantity
 
     def __init__(self, sensor_id: URIRef, graph: Graph, models: Container[URIRef]) -> None:
         super().__init__(node_id=sensor_id, graph=graph)
         self.frame = graph.value(self.id, URI_SENS_PRED_FRAME)
         self.update_rate = get_update_rate(graph, self)
         self.observes = set(graph.objects(self.id, SOSA.observes))
-        self.entity = None
-        self.entities = {}
-        for mapping in graph.subjects(URI_EXEC_PRED_MAPS, self.id):
-            if graph.value(None, URI_EXEC_PRED_HAS_MAPPING, mapping) not in models:
-                continue
-            entity = str(graph.value(mapping, URI_EXEC_PRED_MODEL_ENTITY))
-            observed = graph.value(mapping, SOSA.observes)
-            if observed is None:
-                self.entity = entity
-            else:
-                self.entities[observed] = entity
+        self.entities = {
+            graph.value(mapping, SOSA.observes) or self.id: str(
+                graph.value(mapping, URI_EXEC_PRED_MODEL_ENTITY)
+            )
+            for mapping in graph.subjects(URI_EXEC_PRED_MAPS, self.id)
+            if graph.value(None, URI_EXEC_PRED_HAS_MAPPING, mapping) in models
+        }
 
 
 class CameraModel(SensorModel):

@@ -962,6 +962,7 @@ class KinematicTreeModel(ModelBase):
         parent_frame, child_frame = joint.frame_on(parent), joint.frame_on(child)
         across = RigidTransform.identity()
         if not isinstance(joint, RevoluteJointModel):
+            # A fixed joint holds its frames at the pose between them, coincident only without one.
             stated = get_transform_between_frames(child_frame, parent_frame, graph, reverse=True)
             if stated is not None:
                 across = stated

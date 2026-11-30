@@ -191,7 +191,6 @@ scene inst (ns=n) sx {
     assert ft.frame == robot.sensors[0].frame.uri
     assert ft.update_rate == 500.0
     assert ft.observes == {OBSERVED_QUANTITIES["force"], OBSERVED_QUANTITIES["torque"]}
-    assert ft.entity is None
     assert ft.entities == {
         OBSERVED_QUANTITIES["force"]: "ft_force",
         OBSERVED_QUANTITIES["torque"]: "ft_torque",
@@ -199,8 +198,7 @@ scene inst (ns=n) sx {
     assert isinstance(camera, CameraModel)
     assert (camera.kind, camera.width, camera.height) == (CAMERA_TYPES["rgb"], 640, 480)
     assert camera.fov == pytest.approx(math.radians(45))
-    assert camera.observes == set() and camera.entities == {}
-    assert camera.entity == "wrist_cam"
+    assert camera.observes == set() and camera.entities == {camera.id: "wrist_cam"}
     # a sensor's mapping names what measures it, not a body or tree the model moves
     [model] = instance.agent_models[robot.agn.uri].values()
     assert [mapping.target_id for mapping in get_kinematic_mappings(model)] == [

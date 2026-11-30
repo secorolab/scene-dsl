@@ -24,24 +24,8 @@ class UniformDistribution:
     def __init__(self, parent, dimension, lower, upper) -> None:
         self.parent = parent
         self.dimension = dimension
-        if self.dimension < 1:
-            raise ValueError(
-                f"UniformDistribution ({self.parent}): dimension not positive {self.dimension}"
-            )
         self.lower = lower
         self.upper = upper
-        len_lower = len(self.lower.values)
-        len_upper = len(self.upper.values)
-        if len_lower != self.dimension or len_upper != self.dimension:
-            raise ValueError(
-                f"UniformDistribution ({self.parent}): dimension ({self.dimension}) doesn't match"
-                f" number of lower ({len_lower}) or upper ({len_upper}) values"
-            )
-        if any(low >= high for low, high in zip(self.lower.values, self.upper.values)):
-            raise ValueError(
-                f"({self.parent})UniformDistribution.lower must be strictly"
-                " less than upper for every component"
-            )
 
 
 class NormalDistribution:
@@ -62,10 +46,6 @@ class NormalDistribution:
     ) -> None:
         self.parent = parent
         self.dimension = dimension
-        if self.dimension < 1:
-            raise ValueError(
-                f"NormalDistribution ({self.parent}): dimension not positive {self.dimension}"
-            )
         self.mean_vector = mean_vector
         if self.mean_vector is None:
             self.mean_scalar = mean_scalar
@@ -89,6 +69,21 @@ class Distribution(IHasNamespaceDeclare):
     def __init__(self, parent, ns, name, spec) -> None:
         super().__init__(parent=parent, ns=ns, name=name)
         self.spec = spec
+        # checked here, not in the spec: textX builds the spec first, before this has a name
+        kind = type(spec).__name__
+        if isinstance(spec, (UniformDistribution, NormalDistribution)) and spec.dimension < 1:
+            raise ValueError(f"{self} ({kind}): dimension not positive {spec.dimension}")
+        if isinstance(spec, UniformDistribution):
+            len_lower, len_upper = len(spec.lower.values), len(spec.upper.values)
+            if len_lower != spec.dimension or len_upper != spec.dimension:
+                raise ValueError(
+                    f"{self} ({kind}): dimension ({spec.dimension}) doesn't match number of lower "
+                    f"({len_lower}) or upper ({len_upper}) values"
+                )
+            if any(low >= high for low, high in zip(spec.lower.values, spec.upper.values)):
+                raise ValueError(
+                    f"{self} ({kind}): lower must be strictly less than upper for every component"
+                )
 
 
 class DistributionRef:

@@ -205,3 +205,13 @@ def test_pose_paths_resolve_concrete_and_sampled_coordinates():
             ).as_matrix(),
             table_transform.as_matrix() @ object_transform,
         )
+
+
+def test_an_empty_uniform_range_is_rejected_by_name(tmp_path):
+    for name in ("sampled-poses.scenex", "lab.scene"):
+        text = (MODELS_DIR / name).read_text()
+        if name == "sampled-poses.scenex":
+            text = text.replace("upper: (1.0, 2.0, 3.0)", "upper: (1.0, 2.0, -3.0)", 1)
+        (tmp_path / name).write_text(text)
+    with pytest.raises(ValueError, match=r"uniform-xyz.*strictly less than upper"):
+        scenex_metamodel().model_from_file(tmp_path / "sampled-poses.scenex")

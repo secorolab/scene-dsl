@@ -233,10 +233,17 @@ def _owning_instance(
     tree: KinematicTreeModel, owners: list[SceneInstanceModel]
 ) -> SceneInstanceModel | None:
     """The instance whose models give the tree's bodies their inertia; several only if they agree."""
+    bodies_without_stated_inertia = [
+        body
+        for body in tree.topological_order[1:]
+        if (stated := tree.bodies[body].inertia) is None
+        or stated.mass is None
+        or stated.tensor is None
+    ]
     models_by_owner = {
         tuple(
             mapped.model.id if (mapped := owner.mapped_model(body, tree)) else None
-            for body in tree.topological_order
+            for body in bodies_without_stated_inertia
         )
         for owner in owners
     }

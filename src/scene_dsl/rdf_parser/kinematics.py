@@ -63,7 +63,6 @@ from rdf_utils.models.vocab import (
     URI_KC_EXT_PRED_OF_JOINT,
     URI_KC_EXT_PRED_ROOT,
     URI_KC_EXT_PRED_TIP,
-    URI_KC_EXT_TYPE_JOINT_LIMIT,
     URI_KC_PRED_BETWEEN_ATTACHMENTS,
     URI_KC_PRED_COMMON_AXIS,
     URI_KC_PRED_JOINTS,
@@ -377,7 +376,7 @@ class RigidBodyModel(ModelBase):
         poses: dict[URIRef, RigidTransform | SampledPose] = {
             self.root_frame.id: RigidTransform.identity()
         }
-        for frame in sorted(self.frames - {self.root_frame.id}, key=str):
+        for frame in self.frames - {self.root_frame.id}:
             pose = sampled_pose_of(frame, graph) or get_transform_between_frames(
                 frame, self.root_frame.id, graph, reverse=True
             )
@@ -412,8 +411,8 @@ class RigidBodyModel(ModelBase):
             )
         # a tree mapping names the tree, so its bodies keep their own names
         entity = split_uri(self.id)[1]
-        if mapped.mapping.target_id == self.id and mapped.mapping.entity is not None:
-            entity = mapped.mapping.entity
+        if mapped.mapping.target_id == self.id:
+            entity = mapped.mapping.entity or entity
         mass, com, tensor = read_body_inertia((mapped.model.id, entity), graph)
         return MassProperties(mass=mass, com=com, tensor=tensor)
 
@@ -492,12 +491,8 @@ class RevoluteJointModel(JointModel):
             graph=graph, subject=self.id, predicate=URI_KC_PRED_ORIGIN_OFFSET
         )
         self.continuous = not any(
-            URI_KC_STAT_JNT_POSITION in get_node_types(graph, limit)
-            for limit in typed(
-                graph.subjects(URI_KC_EXT_PRED_OF_JOINT, self.id),
-                URI_KC_EXT_TYPE_JOINT_LIMIT,
-                graph,
-            )
+            (limit, RDF.type, URI_KC_STAT_JNT_POSITION) in graph
+            for limit in graph.subjects(URI_KC_EXT_PRED_OF_JOINT, self.id)
         )
         actuation = graph.value(predicate=URI_ACT_PRED_JOINT, object=self.id)
         inertia = graph.value(actuation, URI_ACT_PRED_ROTOR_INERTIA) if actuation else None

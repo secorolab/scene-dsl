@@ -296,17 +296,18 @@ def sampled_pose_of(frame: URIRef, graph: Graph) -> SampledPose | None:
         _, coords = next(get_pose_coords(graph, [PoseModel(pose_id=pose, graph=graph)]))
         for coord in coords:
             position_coord, orientation_coord = coord.position_coord, coord.orientation_coord
-            if URI_GEOM_TYPE_VECTOR_XYZ not in position_coord.types:
+            position_sampled = URI_DISTRIB_TYPE_SAMPLED_QUANTITY in position_coord.types
+            orientation_sampled = URI_DISTRIB_TYPE_SAMPLED_QUANTITY in orientation_coord.types
+            if URI_GEOM_TYPE_VECTOR_XYZ not in position_coord.types or not (
+                position_sampled or orientation_sampled
+            ):
                 continue
             position = get_coord_vectorxyz(position_coord, graph)
             orientation = get_orientation_coord_vals(orientation_coord, graph)
             if position is not None and orientation is not None:
                 continue
-            if (
-                position is None and URI_DISTRIB_TYPE_SAMPLED_QUANTITY not in position_coord.types
-            ) or (
-                orientation is None
-                and URI_DISTRIB_TYPE_SAMPLED_QUANTITY not in orientation_coord.types
+            if (position is None and not position_sampled) or (
+                orientation is None and not orientation_sampled
             ):
                 continue
             unit = graph.value(position_coord.id, URI_QUDT_PRED_UNIT)

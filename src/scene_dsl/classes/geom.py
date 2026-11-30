@@ -97,7 +97,7 @@ class PoseSpec(IHasNamespace):
     length_unit: str
     orientation: OrientationCoord
 
-    _wrt: Frame | None
+    wrt: Frame
     _uri: URIRef | None
     _uri_coord: URIRef | None
     _position_uri: URIRef | None
@@ -111,7 +111,7 @@ class PoseSpec(IHasNamespace):
         self.position_spec = position_spec
         self.length_unit = length_unit
         self.orientation = orientation
-        self._wrt = wrt
+        self.wrt = wrt
         self._uri = None
         self._uri_coord = None
         self._position_uri = None
@@ -160,18 +160,6 @@ class PoseSpec(IHasNamespace):
         if self._orn_coord_uri is None:
             self._orn_coord_uri = self.namespace[self.scoped("-orientation-coord")]
         return self._orn_coord_uri
-
-    @property
-    def wrt(self) -> Frame:
-        if self._wrt is not None:
-            return self._wrt
-
-        if not isinstance(self.parent, IDefaultFrame):
-            raise TypeError(
-                f"PoseSpec({self.name}).wrt: no wrt specified and parent not a IDefaultFrame: {self.parent}"
-            )
-
-        return self.parent.default_frame
 
     @property
     def of_frame(self) -> Frame:

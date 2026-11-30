@@ -338,7 +338,7 @@ def test_scene_parser_loads_mappings_and_resolves_element_roots():
         box.uri, {URI_MJCF_MUJOCO}, graph
     )
     assert "box1-mjc" in str(box_resource.id)
-    assert box_mapping.entity == "cube"
+    assert box_mapping.entity == "root"
     assert str(box_root.id).endswith("lab_graph/box1_body/box1_root")
 
     _, _, panda_root = parsed.resolve_element_root_frame(panda.uri, {URI_MJCF_MUJOCO}, graph)

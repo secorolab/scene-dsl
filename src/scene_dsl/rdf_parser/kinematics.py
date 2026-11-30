@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import pairwise
 
@@ -649,6 +650,13 @@ class ComposedTree:
     composed_by: ComposedTree | None = field(default=None, repr=False)
     composes: list[ComposedTree] = field(default_factory=list, repr=False)
 
+    def composing_trees(self) -> Iterator[ComposedTree]:
+        """This tree, then each tree it is composed into, innermost first."""
+        composing_tree = self
+        while composing_tree is not None:
+            yield composing_tree
+            composing_tree = composing_tree.composed_by
+
 
 @dataclass
 class _ExpandedComponent:
@@ -882,16 +890,13 @@ def _declaring_trees(
     belongs to the innermost tree holding both the bodies it runs between."""
     declaring = dict(component.declaring_tree_by_joint)
     for chain in component.chains:
-        trees_holding_root = set()
-        composing_tree = composed_trees[component.defining_tree_by_body[chain.root_body]]
-        while composing_tree is not None:
-            trees_holding_root.add(composing_tree.id)
-            composing_tree = composing_tree.composed_by
-
-        composing_tree = composed_trees[component.defining_tree_by_body[chain.tip_body]]
-        while composing_tree is not None and composing_tree.id not in trees_holding_root:
-            composing_tree = composing_tree.composed_by
-        declaring[chain.id] = default if composing_tree is None else composing_tree.id
+        root_body_tree = composed_trees[component.defining_tree_by_body[chain.root_body]]
+        tip_body_tree = composed_trees[component.defining_tree_by_body[chain.tip_body]]
+        trees_holding_root = {tree.id for tree in root_body_tree.composing_trees()}
+        declaring[chain.id] = next(
+            (tree.id for tree in tip_body_tree.composing_trees() if tree.id in trees_holding_root),
+            default,
+        )
     return declaring
 
 
@@ -947,12 +952,11 @@ class KinematicTreeModel(ModelBase):
         tree_of_element = (
             self.defining_tree_by_body.get(element) or self.declaring_tree.get(element) or element
         )
-        if tree_of_element == tree:
-            return True
-        composing_tree = self.composed_trees.get(tree_of_element)
-        while composing_tree is not None and composing_tree.id != tree:
-            composing_tree = composing_tree.composed_by
-        return composing_tree is not None
+        composed_tree = self.composed_trees.get(tree_of_element)
+        return tree_of_element == tree or (
+            composed_tree is not None
+            and any(composing_tree.id == tree for composing_tree in composed_tree.composing_trees())
+        )
 
     def joint_pose(self, joint_id: URIRef, graph: Graph) -> RigidTransform:
         """The pose of the joint's child body on its parent body, with the joint at zero."""
@@ -984,24 +988,18 @@ class KinematicTreeModel(ModelBase):
         self, of_frame: URIRef, wrt_frame: URIRef, graph: Graph
     ) -> RigidTransform | None:
         """The pose between two frames of the tree, or None if a moving joint is between them."""
-        poses_in_ancestors = []
+        poses_in_topmost_body = []
         for frame in (of_frame, wrt_frame):
             body = body_of_frame(frame, graph)
             pose = self.bodies[body].pose_of(frame, graph)
-            in_ancestor = {body: pose}
             while body in self.parent_joint and not isinstance(
                 self.joints[self.parent_joint[body]], RevoluteJointModel
             ):
                 pose = self.joint_pose(self.parent_joint[body], graph) * pose
                 body = self.parent[body]
-                in_ancestor[body] = pose
-            poses_in_ancestors.append(in_ancestor)
-        of_in, wrt_in = poses_in_ancestors
-        common = next((body for body in of_in if body in wrt_in), None)
-        if common is None:
-            return None
-        return wrt_in[common].inv() * of_in[common]
-
+            poses_in_topmost_body.append((body, pose))
+        (of_topmost_body, of_pose), (wrt_topmost_body, wrt_pose) = poses_in_topmost_body
+        return wrt_pose.inv() * of_pose if of_topmost_body == wrt_topmost_body else None
 
 
 def kinematic_trees(graph: Graph) -> list[KinematicTreeModel]:
@@ -1035,11 +1033,12 @@ def is_attached(body: URIRef, graph: Graph) -> bool:
 
 @dataclass
 class Mount:
-    """A body's fixed parent joint: the parent body and the joint's two frames."""
+    """Where a body is fixed to its parent body: that body, and the frame on each the fixed joint
+    joins."""
 
-    parent: URIRef
-    parent_frame: URIRef
-    child_frame: URIRef
+    parent_body: URIRef
+    frame_on_parent_body: URIRef
+    frame_on_mounted_body: URIRef
 
 
 class KinematicGraphModel(ModelBase):
@@ -1051,17 +1050,20 @@ class KinematicGraphModel(ModelBase):
 
     trees: tuple[KinematicTreeModel, ...]
     free_bodies: dict[URIRef, RigidBodyModel]
-    composes: tuple[ComposedTree, ...]
+    trees_under_graph: tuple[ComposedTree, ...]
     anchor: FrameModel
     tree_of: dict[URIRef, KinematicTreeModel]
+    placement_graph: Graph
 
     def __init__(
         self,
         kgraph_id: URIRef,
         graph: Graph,
         trees: list[KinematicTreeModel],
+        placement_graph: Graph | None = None,
     ) -> None:
         super().__init__(node_id=kgraph_id, graph=graph)
+        self.placement_graph = graph if placement_graph is None else placement_graph
         if URI_GEOM_TYPE_KGRAPH not in self.types:
             raise TypeError(f"{self} is not a KinematicGraph")
 
@@ -1084,22 +1086,20 @@ class KinematicGraphModel(ModelBase):
             if not is_attached(body, graph)
         }
 
-        # A component the graph itself names is no tree below it: those bodies are its own.
-        self.composes = tuple(
-            composed_tree
-            for tree in self.trees
-            for composed_tree in (
-                tree.composed_trees[tree.id].composes
-                if tree.id == self.id
-                else [tree.composed_trees[tree.id]]
+        trees_under_graph = []
+        for tree in self.trees:
+            top_level_tree = tree.composed_trees[tree.id]
+            # the graph's own component is the graph, so the trees composed into it sit under it
+            trees_under_graph.extend(
+                top_level_tree.composes if tree.id == self.id else [top_level_tree]
             )
-        )
+        self.trees_under_graph = tuple(trees_under_graph)
 
     def pose_in_anchor(
-        self, frame: URIRef, graph: Graph, _seen: frozenset = frozenset()
+        self, frame: URIRef, *, roots_being_placed: frozenset[URIRef] = frozenset()
     ) -> RigidTransform | None:
         """The frame's pose in the anchor, or None if a moving joint or nothing places it."""
-        anchor = self.anchor.id
+        graph, anchor = self.placement_graph, self.anchor.id
         direct = get_transform_between_frames(frame, anchor, graph, reverse=True)
         if direct is not None:
             return direct
@@ -1117,19 +1117,32 @@ class KinematicGraphModel(ModelBase):
             in_root = get_transform_between_frames(frame, root_frame, graph, reverse=True)
         else:
             return None
-        if in_root is None or root_frame in _seen:
+        if in_root is None:
             return None
-        for reverse in (False, True):
-            for neighbour, _pose in relation_neighbors(
-                root_frame, URI_GEOM_TYPE_POSE, graph, reverse=reverse
-            ):
-                placed = self.pose_in_anchor(neighbour, graph, _seen | {root_frame})
-                if placed is not None:
-                    return (
-                        placed
-                        * get_transform_between_frames(root_frame, neighbour, graph, reverse=True)
-                        * in_root
-                    )
+        root_in_anchor = self._place_root(root_frame, roots_being_placed)
+        return None if root_in_anchor is None else root_in_anchor * in_root
+
+    def _place_root(
+        self, root_frame: URIRef, roots_being_placed: frozenset[URIRef]
+    ) -> RigidTransform | None:
+        """A tree's or free body's root in the anchor, through the frame it is posed against."""
+        # a root reached again while it is being placed is a cycle of poses, not a placement
+        if root_frame in roots_being_placed:
+            return None
+        graph = self.placement_graph
+        posed_against = relation_neighbors(
+            root_frame, URI_GEOM_TYPE_POSE, graph, reverse=False
+        ) + relation_neighbors(root_frame, URI_GEOM_TYPE_POSE, graph, reverse=True)
+        for neighbour, _pose in posed_against:
+            neighbour_in_anchor = self.pose_in_anchor(
+                neighbour, roots_being_placed=roots_being_placed | {root_frame}
+            )
+            if neighbour_in_anchor is None:
+                continue
+            root_in_neighbour = get_transform_between_frames(
+                root_frame, neighbour, graph, reverse=True
+            )
+            return neighbour_in_anchor * root_in_neighbour
         return None
 
     def mount(self, body: URIRef) -> Mount | None:
@@ -1144,9 +1157,11 @@ class KinematicGraphModel(ModelBase):
         return Mount(parent, joint.frame_on(parent), joint.frame_on(body))
 
 
-def kinematic_graphs(graph: Graph, trees: list[KinematicTreeModel]) -> list[KinematicGraphModel]:
+def kinematic_graphs(
+    graph: Graph, trees: list[KinematicTreeModel], placement_graph: Graph | None = None
+) -> list[KinematicGraphModel]:
     """Every kinematic graph the scene declares, built over the scene's `kinematic_trees`."""
     return [
-        KinematicGraphModel(kgraph_id, graph, trees)
+        KinematicGraphModel(kgraph_id, graph, trees, placement_graph)
         for kgraph_id in sorted(uris(graph.subjects(RDF.type, URI_GEOM_TYPE_KGRAPH)), key=str)
     ]

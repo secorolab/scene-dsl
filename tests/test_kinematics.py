@@ -463,7 +463,7 @@ scene inst (ns=n) sx {
 
     # A body nothing joins is placed, not articulated, so no component is named for it.
     assert [_name(body) for body in kgraph.free_bodies] == ["placed"]
-    assert kgraph.composes == ()
+    assert kgraph.trees_under_graph == ()
 
 
 def test_the_generated_header_compiles(tmp_path):
@@ -615,7 +615,7 @@ def test_a_frame_is_placed_through_fixed_joints_but_not_a_moving_one(tmp_path):
     assert tree.pose_through_fixed_joints(tool_tip, base_origin, graph) is None
     # the anchor is on the base, across the arm's revolute joint
     [kgraph] = kinematic_graphs(graph, [tree])
-    assert kgraph.pose_in_anchor(tool_tip, graph) is None
+    assert kgraph.pose_in_anchor(tool_tip) is None
 
 
 def test_a_pose_in_the_anchor_composes_poses_keeps_their_rotation_and_reads_in_metres(tmp_path):
@@ -645,7 +645,7 @@ scene inst (ns=n) sx {
     graph = create_scenex_model_graph(scenex_metamodel().model_from_file(tmp_path / "p.scenex"))
     [kgraph] = kinematic_graphs(graph, kinematic_trees(graph))
 
-    pose = kgraph.pose_in_anchor(URIRef(f"{NS}g/object/object_origin"), graph)
+    pose = kgraph.pose_in_anchor(URIRef(f"{NS}g/object/object_origin"))
     assert np.allclose(pose.translation, (-0.9, 1.8, 0.77))
     assert np.allclose(
         pose.rotation.as_quat(), Rotation.from_euler("xyz", (0.3, -0.2, 0.75)).as_quat()
@@ -679,8 +679,11 @@ def test_a_mount_is_the_fixed_joint_a_body_hangs_by(tmp_path):
     [tree] = kgraph.trees
 
     mount = kgraph.mount(_body(tree, "tool_base"))
-    assert mount.parent == _body(tree, "link1")
-    assert (_name(mount.parent_frame), _name(mount.child_frame)) == ("tcp", "tool_origin")
+    assert mount.parent_body == _body(tree, "link1")
+    assert (_name(mount.frame_on_parent_body), _name(mount.frame_on_mounted_body)) == (
+        "tcp",
+        "tool_origin",
+    )
     # hung by a moving joint, or by none
     assert kgraph.mount(_body(tree, "link1")) is None
     assert kgraph.mount(_body(tree, "base")) is None

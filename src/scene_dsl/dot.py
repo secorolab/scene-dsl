@@ -189,7 +189,9 @@ def create_dot(graph: Graph) -> str:
         owners = _owners(kgraph)
         on_chain = {body for tree in kgraph.trees for body in _chain_bodies(tree)}
         tips = {frame: body for tree in kgraph.trees for frame, body in _tip_frames(tree).items()}
-        _cluster(kgraph.id, owners, on_chain, stands_for, tips, kgraph.composes, lines, 1, "")
+        _cluster(
+            kgraph.id, owners, on_chain, stands_for, tips, kgraph.trees_under_graph, lines, 1, ""
+        )
         for tree in kgraph.trees:
             _edges(tree, owners, on_chain, _tip_frames(tree), lines)
     lines.append("}")

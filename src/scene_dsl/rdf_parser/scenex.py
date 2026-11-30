@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
+from itertools import chain
 
 from rdf_utils.models.common import AttrLoaderProtocol, ModelBase, ModelLoader
 from rdf_utils.models.geom_rel import FrameModel
@@ -11,19 +12,24 @@ from rdf_utils.models.vocab import (
     URI_ENV_PRED_OF_OBJ,
     URI_ENV_TYPE_MOD_OBJ,
     URI_EXEC_PRED_HAS_CONFIG,
+    URI_EXEC_PRED_HAS_KINEMATICS,
     URI_EXEC_PRED_HAS_MAPPING,
     URI_EXEC_PRED_HAS_MODELLED_AGN,
     URI_EXEC_PRED_HAS_MODELLED_OBJ,
     URI_EXEC_PRED_MODEL,
     URI_EXEC_TYPE_SCENE_INST,
+    URI_GEOM_TYPE_KTREE,
     URI_GEOM_TYPE_RIGID_BODY,
 )
-from rdflib import RDF, Graph, URIRef
+from rdflib import DCTERMS, RDF, Graph, URIRef
+from rdflib.namespace import SOSA
 
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, load_attr_has_config
 from scene_dsl.rdf_parser.kinematics import (
     MAPPABLE_TYPES,
+    KinematicGraphModel,
     KinematicMapping,
+    MappedModel,
     RigidBodyModel,
     get_kinematic_mapping,
     get_kinematic_mappings,
@@ -31,7 +37,8 @@ from scene_dsl.rdf_parser.kinematics import (
     root_frame_of,
 )
 from scene_dsl.rdf_parser.scene import SceneModel
-from scene_dsl.rdf_parser.vocab import URI_BDD_PRED_OF_SCENE
+from scene_dsl.rdf_parser.sensors import CameraModel, SensorModel
+from scene_dsl.rdf_parser.vocab import URI_BDD_PRED_OF_SCENE, URI_SENS_TYPE_CAMERA
 
 DEFAULT_MODEL_LOADERS: tuple[AttrLoaderProtocol, ...] = (
     load_py_module_attr,
@@ -45,6 +52,11 @@ class SceneInstanceModel(ModelBase):
     scene_model: SceneModel
     object_models: dict[URIRef, dict[URIRef, ModelBase]]
     agent_models: dict[URIRef, dict[URIRef, ModelBase]]
+    agent_sensors: dict[URIRef, dict[URIRef, SensorModel]]
+    mappings: list[MappedModel]
+    mappings_by_target: dict[URIRef, list[MappedModel]]
+    located: set[URIRef]
+    kgraph: URIRef | None
 
     def __init__(
         self,
@@ -72,6 +84,9 @@ class SceneInstanceModel(ModelBase):
             )
         self.scene_model = (
             SceneModel(graph=graph, scene_id=scene_id) if scene_model is None else scene_model
+        )
+        self.kgraph = ensure_one_obj_uri(
+            graph=graph, subject=self.id, predicate=URI_EXEC_PRED_HAS_KINEMATICS
         )
 
         model_loader = ModelLoader()
@@ -101,6 +116,56 @@ class SceneInstanceModel(ModelBase):
             of_elem_pred=URI_AGN_PRED_OF_AGN,
             has_model_pred=URI_AGN_PRED_HAS_AGN_MODEL,
         )
+
+        self.agent_sensors = {}
+        for modelled_id in graph.objects(self.id, URI_EXEC_PRED_HAS_MODELLED_AGN):
+            agent_id = graph.value(modelled_id, URI_AGN_PRED_OF_AGN)
+            sensors = self.agent_sensors.setdefault(agent_id, {})
+            for sensor_id in graph.objects(modelled_id, SOSA.hosts):
+                sensor_type = (
+                    CameraModel
+                    if (sensor_id, RDF.type, URI_SENS_TYPE_CAMERA) in graph
+                    else SensorModel
+                )
+                sensors[sensor_id] = sensor_type(sensor_id, graph, self.agent_models[agent_id])
+
+        self.mappings = [
+            MappedModel(element, mapped, mapping)
+            # an object's or agent's mapping comes before the scene's copy of its selection
+            for element, models in chain(
+                self.object_models.items(), self.agent_models.items(), [(None, self.models)]
+            )
+            for mapped in models.values()
+            if mapped.has_attr(URI_EXEC_PRED_HAS_MAPPING)
+            for mapping in get_kinematic_mappings(mapped)
+        ]
+        self.mappings_by_target = {}
+        for each in self.mappings:
+            self.mappings_by_target.setdefault(each.mapping.target_id, []).append(each)
+        self.located = {
+            each.model.id
+            for each in self.mappings
+            if (each.model.id, DCTERMS.source, None) in graph
+        }
+
+    def mapped_model(self, body: URIRef, kgraph: KinematicGraphModel) -> MappedModel | None:
+        """The mapping of the body, else its composing model's."""
+        own = self.mappings_by_target.get(body)
+        return own[0] if own else self.composing_model(body, kgraph)
+
+    def composing_model(self, body: URIRef, kgraph: KinematicGraphModel) -> MappedModel | None:
+        """The located tree mapping of the innermost tree holding the body."""
+        tree = kgraph.tree_of.get(body)
+        if tree is None:
+            return None
+        holder = tree.defining_tree_by_body.get(body)
+        while holder is not None:
+            for each in self.mappings_by_target.get(holder, ()):
+                located = each.model.id in self.located
+                if located and each.mapping.target_type == URI_GEOM_TYPE_KTREE:
+                    return each
+            holder = tree.composed_by.get(holder)
+        return None
 
     def get_body_for_resource_entity(self, name: str, graph: Graph) -> RigidBodyModel | None:
         matched_ids = [

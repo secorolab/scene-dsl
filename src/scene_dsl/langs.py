@@ -82,6 +82,7 @@ from scene_dsl.classes.scenex import (
     ModelledObject,
     ModelledObjectSet,
     SceneInstance,
+    SensorMapping,
     TreeMapping,
 )
 from scene_dsl.classes.sensors import (
@@ -325,7 +326,7 @@ def check_tree_topology(model, metamodel):
 
 
 def check_model_mappings(model, metamodel):
-    """Within a scene, only one model may map a given tree or body."""
+    """Within a scene, only one model may map a given tree, body or sensor."""
     for scene_inst in get_children_of_type(SceneInstance, model):
         described: dict[int, ElementModel] = {}
         for elem_model in get_children_of_type(ElementModel, scene_inst):
@@ -333,6 +334,16 @@ def check_model_mappings(model, metamodel):
                 target = mapping.target
                 if target is None:
                     continue
+                if isinstance(mapping, SensorMapping) and mapping.channels:
+                    observes = [] if isinstance(target, CameraSensorSpec) else target.observes
+                    measures = [channel.measure for channel in mapping.channels]
+                    if len(set(measures)) != len(measures) or not set(measures) <= set(observes):
+                        raise TextXSemanticError(
+                            f"model '{elem_model.name}' maps {', '.join(measures)} of sensor "
+                            f"'{target.name}', which observes {', '.join(observes) or 'nothing'} "
+                            "-- each mapped quantity is one the sensor observes, mapped once",
+                            **get_location(mapping),
+                        )
                 first = described.get(id(target))
                 if first is elem_model:
                     raise TextXSemanticError(
@@ -477,6 +488,7 @@ def scenex_metamodel():
             UniformDistribution,
             UniformRotationDistribution,
             BodyMapping,
+            SensorMapping,
             ElementModel,
             ElementModelRef,
             SystemPath,

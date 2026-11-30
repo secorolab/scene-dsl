@@ -4,32 +4,20 @@ from __future__ import annotations
 
 import numpy as np
 from rdf_utils.constraints import ConstraintViolation
-from rdf_utils.models.geom_coord import (
-    get_coord_vectorxyz,
-    get_orientation_coord_vals,
-    get_pose_coords,
-    get_translation_between_points,
-)
-from rdf_utils.models.geom_rel import PoseModel, relation_neighbors
-from rdf_utils.models.vocab import (
-    URI_GEOM_PRED_ORIGIN,
-    URI_GEOM_TYPE_POSE,
-    URI_GEOM_TYPE_VECTOR_XYZ,
-)
 from rdf_utils.naming import get_valid_var_name
 from rdflib import Graph, URIRef
 from rdflib.namespace import split_uri
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import RigidTransform
 
 from scene_dsl.rdf_parser.kinematics import (
     KinematicGraphModel,
     KinematicTreeModel,
     RevoluteJointModel,
     RigidBodyModel,
+    SampledPose,
     kinematic_graphs,
-    kinematic_trees,
-    pose_between,
 )
+from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 
 
 def _body_name(tree: KinematicTreeModel, body: URIRef) -> str:
@@ -42,32 +30,22 @@ def _declared_name(tree: KinematicTreeModel, uri: URIRef) -> str:
     return f"{split_uri(tree.declaring_tree[uri])[1]}/{split_uri(uri)[1]}"
 
 
-def _pose_matrix(transform) -> np.ndarray:
-    return np.asarray(transform.as_matrix(), dtype=float)
-
-
-def _inverse_pose(pose: np.ndarray) -> np.ndarray:
-    inverse = np.eye(4)
-    inverse[:3, :3] = pose[:3, :3].T
-    inverse[:3, 3] = -inverse[:3, :3] @ pose[:3, 3]
-    return inverse
-
-
-def _translation_pose(translation: np.ndarray) -> np.ndarray:
-    pose = np.eye(4)
-    pose[:3, 3] = translation
-    return pose
-
-
-def _transform_data(pose: np.ndarray) -> dict:
+def _transform_data(transform: RigidTransform) -> dict:
     return {
-        "rotation": [float(value) for value in Rotation.from_matrix(pose[:3, :3]).as_quat()],
-        "translation": [float(value) for value in pose[:3, 3]],
+        "rotation": transform.rotation.as_quat().tolist(),
+        "translation": transform.translation.tolist(),
     }
 
 
-def _inertia_data(tree: KinematicTreeModel, body: URIRef, graph: Graph) -> dict:
-    inertia = tree.mass_properties(body, graph)
+def _inertia_data(
+    tree: KinematicTreeModel,
+    body: URIRef,
+    graph: Graph,
+    instance: SceneInstanceModel | None,
+    kgraph: KinematicGraphModel | None,
+) -> dict:
+    mapped = instance.mapped_model(body, kgraph) if instance is not None else None
+    inertia = tree.bodies[body].mass_properties(graph, mapped)
     return {
         "mass": float(inertia.mass),
         "com": [float(value) for value in inertia.com],
@@ -75,106 +53,47 @@ def _inertia_data(tree: KinematicTreeModel, body: URIRef, graph: Graph) -> dict:
     }
 
 
-def _unresolved_placement(frame: URIRef, graph: Graph) -> tuple[URIRef, str, list[float]] | None:
-    """The frame this one is posed against, its position coordinate, and its rotation.
-
-    None when the frame's poses all carry numbers, which is the usual case.
-    """
-    for wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False):
-        for _, coords in get_pose_coords(graph, [PoseModel(pose_id=pose, graph=graph)]):
-            for coord in coords:
-                if URI_GEOM_TYPE_VECTOR_XYZ not in coord.position_coord.types:
-                    continue
-                if get_coord_vectorxyz(coord.position_coord, graph) is not None:
-                    continue
-                rotation = get_orientation_coord_vals(coord.orientation_coord, graph)
-                if rotation is None:
-                    raise ConstraintViolation(
-                        "kinematics",
-                        f"frame '{frame}': its pose gives no position and no orientation, so "
-                        f"nothing says where it is",
-                    )
-                return wrt, str(coord.position_coord.id), [float(v) for v in rotation.as_quat()]
-    return None
-
-
-def _origin(frame: URIRef, graph: Graph) -> URIRef:
-    origin = graph.value(frame, URI_GEOM_PRED_ORIGIN)
-    if not isinstance(origin, URIRef):
-        raise ConstraintViolation("kinematics", f"frame '{frame}' has no origin")
-    return origin
-
-
 def _joint_data(
-    tree: KinematicTreeModel,
-    parent: URIRef,
-    child: URIRef,
-    joint_id: URIRef,
-    graph: Graph,
+    tree: KinematicTreeModel, parent: URIRef, joint_id: URIRef, graph: Graph
 ) -> tuple[dict, dict]:
     """The KDL joint and child segment pose for one directed graph joint."""
     joint = tree.joints[joint_id]
-    parent_frame = joint.frame_on(parent)
-    child_frame = joint.frame_on(child)
-    parent_attachment = _pose_matrix(tree.bodies[parent].pose_of(parent_frame, graph))
-    child_attachment = _pose_matrix(tree.bodies[child].pose_of(child_frame, graph))
-
+    transform = _transform_data(tree.joint_pose(joint_id, graph))
     if not isinstance(joint, RevoluteJointModel):
-        # A fixed joint holds its frames at the pose between them, coincident only without one.
-        across = pose_between(child_frame, parent_frame, graph)
-        joint_pose = _pose_matrix(across) if across is not None else np.eye(4)
         return {
             "name": _declared_name(tree, joint.id),
             "iri": str(joint.id),
             "axis": None,
-        }, _transform_data(parent_attachment @ joint_pose @ _inverse_pose(child_attachment))
+        }, transform
 
-    offset_pose = np.eye(4)
-    if joint.offset is not None:
-        offset = get_translation_between_points(
-            _origin(child_frame, graph), _origin(parent_frame, graph), graph
-        )
-        if offset is None:
-            raise ConstraintViolation(
-                "kinematics", f"joint '{joint.id}' has an offset with no coordinates"
-            )
-        offset_pose[:3, 3] = np.asarray(offset, dtype=float)
-
-    origin = parent_attachment[:3, 3]
+    parent_frame = joint.frame_on(parent)
+    parent_attachment = tree.bodies[parent].pose_of(parent_frame, graph)
     axis = np.zeros(3)
     axis["xyz".index(joint.axis_on(parent_frame))] = 1.0
     return (
         {
             "name": _declared_name(tree, joint.id),
             "iri": str(joint.id),
-            "origin": [float(value) for value in origin],
-            "axis": [float(value) for value in parent_attachment[:3, :3] @ axis],
+            "origin": parent_attachment.translation.tolist(),
+            "axis": parent_attachment.rotation.apply(axis).tolist(),
             "rotor_inertia": joint.rotor_inertia,
         },
-        _transform_data(parent_attachment @ offset_pose @ _inverse_pose(child_attachment)),
+        transform,
     )
 
 
 def _body_frame_segments(
     body_name: str, model: RigidBodyModel, graph: Graph
 ) -> tuple[list[dict], dict[URIRef, str], list[dict]]:
-    """A fixed KDL leaf for every frame the scene places on one body, and the name each got.
-
-    A frame is where something is, so the tree has to hold it: a solver reaches one by name
-    only if a segment stands for it. The body's root frame is where the body's own segment
-    already is, so it names that rather than a leaf of its own. A frame whose position holds
-    no numbers is returned unplaced instead, with the segment it would hang off.
-    """
+    """A fixed KDL leaf and name for each frame placed on the body; sampled frames unplaced."""
     names: dict[URIRef, str] = {model.root_frame.id: body_name}
     segments = []
-    unresolved = {}
-    for frame in sorted(model.frames - {model.root_frame.id}, key=str):
-        if (placement := _unresolved_placement(frame, graph)) is not None:
-            unresolved[frame] = placement
+    sampled = {}
+    for frame, pose in model.pose_by_frame(graph).items():
+        if frame == model.root_frame.id:
             continue
-        # A frame the scene never places is left out rather than put at the body's origin.
-        pose = pose_between(frame, model.root_frame.id, graph)
-        if pose is None:
+        if isinstance(pose, SampledPose):
+            sampled[frame] = pose
             continue
         names[frame] = f"{body_name}/{split_uri(frame)[1]}"
         segments.append(
@@ -183,28 +102,34 @@ def _body_frame_segments(
                 "iri": str(frame),
                 "parent": body_name,
                 "joint": None,
-                "transform": _transform_data(_pose_matrix(pose)),
+                "transform": _transform_data(pose),
                 "inertia": None,
             }
         )
     unplaced = []
-    for frame, (wrt, coord, rotation) in unresolved.items():
-        if wrt not in names:
+    for frame, sampled_pose in sampled.items():
+        if isinstance(sampled_pose.orientation, URIRef):
             raise ConstraintViolation(
                 "kinematics",
-                f"frame '{frame}' has no position and is posed against '{wrt}', which body "
-                f"'{model.id}' does not place: there is no segment to hang it off",
+                f"frame '{frame}' leaves its orientation to be sampled -- a KDL segment is fixed "
+                "when the tree is built, all but a position sampled at start",
+            )
+        if sampled_pose.wrt not in names:
+            raise ConstraintViolation(
+                "kinematics",
+                f"frame '{frame}' has no position and is posed against '{sampled_pose.wrt}', which "
+                f"body '{model.id}' does not place: there is no segment to hang it off",
             )
         names[frame] = f"{body_name}/{split_uri(frame)[1]}"
         unplaced.append(
             {
                 "name": names[frame],
                 "iri": str(frame),
-                "parent": names[wrt],
+                "parent": names[sampled_pose.wrt],
                 "body": body_name,
                 # x, y, z, w, the order `KDL::Rotation::Quaternion` takes.
-                "rotation_xyzw": rotation,
-                "position_coord_iri": coord,
+                "rotation_xyzw": sampled_pose.orientation.as_quat().tolist(),
+                "position_coord_iri": str(sampled_pose.position),
             }
         )
     return segments, names, unplaced
@@ -322,14 +247,31 @@ def _placed_body_tree(kgraph: KinematicGraphModel, body: RigidBodyModel, graph: 
     }
 
 
-def build_kdl_trees(graph: Graph) -> list[dict]:
+def build_kdl_trees(
+    graph: Graph, trees: list[KinematicTreeModel], instances: list[SceneInstanceModel]
+) -> list[dict]:
     """Read scene kinematics into a JSON-serializable representation."""
+    kgraphs = kinematic_graphs(graph, trees)
+    kgraph_of_tree = {tree.id: kgraph for kgraph in kgraphs for tree in kgraph.trees}
+    instance_by_kgraph = {}
+    for instance in instances:
+        if instance.kgraph is None:
+            continue
+        other = instance_by_kgraph.setdefault(instance.kgraph, instance)
+        if other is not instance:
+            raise ConstraintViolation(
+                "kinematics",
+                f"scene instances '{other.id}' and '{instance.id}' both stand on kinematic graph "
+                f"'{instance.kgraph}' -- a graph's models come from one instance",
+            )
     result = []
-    for tree in kinematic_trees(graph):
+    for tree in trees:
+        kgraph = kgraph_of_tree.get(tree.id)
+        instance = instance_by_kgraph.get(kgraph.id) if kgraph is not None else None
         segments = []
         for child in tree.topological_order[1:]:
             parent = tree.parent[child]
-            joint, transform = _joint_data(tree, parent, child, tree.parent_joint[child], graph)
+            joint, transform = _joint_data(tree, parent, tree.parent_joint[child], graph)
             segments.append(
                 {
                     "name": _body_name(tree, child),
@@ -337,7 +279,7 @@ def build_kdl_trees(graph: Graph) -> list[dict]:
                     "parent": _body_name(tree, parent),
                     "joint": joint,
                     "transform": transform,
-                    "inertia": _inertia_data(tree, child, graph),
+                    "inertia": _inertia_data(tree, child, graph, instance, kgraph),
                 }
             )
 
@@ -363,7 +305,9 @@ def build_kdl_trees(graph: Graph) -> list[dict]:
                         "joints": [
                             {
                                 "name": _declared_name(tree, joint_id),
+                                "iri": str(joint_id),
                                 "local_name": split_uri(joint_id)[1],
+                                "segment": _body_name(tree, tree.joint_child[joint_id]),
                             }
                             for joint_id in tree.path(chain)
                             if isinstance(tree.joints[joint_id], RevoluteJointModel)
@@ -374,7 +318,7 @@ def build_kdl_trees(graph: Graph) -> list[dict]:
             }
         )
 
-    for kgraph in kinematic_graphs(graph):
+    for kgraph in kgraphs:
         for body in kgraph.free_bodies.values():
             result.append(_placed_body_tree(kgraph, body, graph))
     _ensure_names_are_distinct(result)

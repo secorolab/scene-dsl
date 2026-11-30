@@ -22,6 +22,7 @@ from scene_dsl.rdf_parser.kinematics import (
     KinematicTreeModel,
     RevoluteJointModel,
     kinematic_graphs,
+    kinematic_trees,
     typed,
     uris,
 )
@@ -144,8 +145,7 @@ def _edges(
 ) -> None:
     for child, parent in tree.parent.items():
         joint = tree.joints[tree.parent_joint[child]]
-        # What a joint is and whether it is on a chain are separate things, so they are
-        # drawn separately: dashed means fixed, blue means on the declared chain.
+        # dashed: fixed joint; blue: on the declared chain
         style = "" if isinstance(joint, RevoluteJointModel) else "style=dashed, arrowhead=diamond, "
         if parent in on_chain and child in on_chain:
             style += 'color="#1a73e8", penwidth=2'
@@ -172,7 +172,7 @@ def create_dot(graph: Graph) -> str:
     lines.append('  edge [fontsize=9, color="#5f6368"];')
 
     stands_for = _stands_for(graph)
-    for kgraph in kinematic_graphs(graph):
+    for kgraph in kinematic_graphs(graph, kinematic_trees(graph)):
         owners = _owners(kgraph)
         on_chain = {body for tree in kgraph.trees for body in _chain_bodies(tree)}
         tips = {frame: body for tree in kgraph.trees for frame, body in _tip_frames(tree).items()}

@@ -18,16 +18,18 @@ from rdflib.namespace import SOSA
 
 from scene_dsl.classes.sensors import CameraSensorSpec, ForceTorqueSensorSpec, ImuSensorSpec
 from scene_dsl.rdf.geom import ANGLE_UNITS
-from scene_dsl.rdf_parser.vocab import NS_MM_SENS, URI_SENS_PRED_UPDATE_RATE
-
-URI_SENS_PRED_CAMERA_KIND = NS_MM_SENS["camera-kind"]
-URI_SENS_PRED_FIELD_OF_VIEW = NS_MM_SENS["field-of-view"]
-URI_SENS_PRED_FRAME = NS_MM_SENS["frame"]
-URI_SENS_PRED_RESOLUTION_HEIGHT = NS_MM_SENS["resolution-height"]
-URI_SENS_PRED_RESOLUTION_WIDTH = NS_MM_SENS["resolution-width"]
-URI_SENS_TYPE_CAMERA = NS_MM_SENS["Camera"]
-URI_SENS_TYPE_FORCE_TORQUE_SENSOR = NS_MM_SENS["ForceTorqueSensor"]
-URI_SENS_TYPE_IMU = NS_MM_SENS["IMU"]
+from scene_dsl.rdf_parser.vocab import (
+    NS_MM_SENS,
+    URI_SENS_PRED_CAMERA_KIND,
+    URI_SENS_PRED_FIELD_OF_VIEW,
+    URI_SENS_PRED_FRAME,
+    URI_SENS_PRED_RESOLUTION_HEIGHT,
+    URI_SENS_PRED_RESOLUTION_WIDTH,
+    URI_SENS_PRED_UPDATE_RATE,
+    URI_SENS_TYPE_CAMERA,
+    URI_SENS_TYPE_FORCE_TORQUE_SENSOR,
+    URI_SENS_TYPE_IMU,
+)
 
 CAMERA_TYPES = {"rgb": NS_MM_SENS["rgb"], "depth": NS_MM_SENS["depth"], "rgbd": NS_MM_SENS["rgbd"]}
 OBSERVED_QUANTITIES = {

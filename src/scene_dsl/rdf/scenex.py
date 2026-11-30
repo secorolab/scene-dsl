@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 from typing import Any
 
+from rdf_utils import MediaType
 from rdf_utils.models.vocab import (
     URI_AGN_PRED_HAS_AGN_MODEL,
     URI_AGN_PRED_OF_AGN,
@@ -76,14 +77,18 @@ def _bind_model_kind_namespaces(graph: Graph) -> None:
 
 
 def add_model_spec(graph: Graph, elem_model: ElementModel) -> None:
+    fmt = None
     if elem_model.model_kind == "urdf":
         graph.add((elem_model.uri, RDF.type, URI_XML_DOCUMENT))
         graph.add((elem_model.uri, RDF.type, URI_URDF_ROBOT))
+        fmt = MediaType.URDF
     elif elem_model.model_kind == "mjcf":
         graph.add((elem_model.uri, RDF.type, URI_XML_DOCUMENT))
         graph.add((elem_model.uri, RDF.type, URI_MJCF_MUJOCO))
+        fmt = MediaType.MJCF
     elif elem_model.model_kind == "usd":
         graph.add((elem_model.uri, RDF.type, URI_USD_STAGE))
+        fmt = MediaType.USD
     elif elem_model.model_kind is not None:
         raise ValueError(f"Unhandled model kind: {elem_model.model_kind}")
 
@@ -92,7 +97,7 @@ def add_model_spec(graph: Graph, elem_model: ElementModel) -> None:
         add_py_module_attr(graph=graph, node_uri=elem_model.uri, py_model=spec)
         return
 
-    graph.add((elem_model.uri, DCTERMS.source, add_file_source(graph, spec)))
+    graph.add((elem_model.uri, DCTERMS.source, add_file_source(graph, spec, fmt)))
 
 
 def _ensure_unique_scene_uri(

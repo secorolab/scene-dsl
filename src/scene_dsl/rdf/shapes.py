@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
+from pathlib import PurePath
+
+from rdf_utils import MediaType
 from rdf_utils.models.color import add_color
 from rdf_utils.models.prov import add_entity
 from rdf_utils.models.vocab import (
@@ -34,7 +37,9 @@ def add_shape(graph: Graph, shape: SceneShape) -> None:
     else:
         graph.add((shape.uri, RDF.type, URI_SHAPES_TYPE_FILE_BASED_SHAPE))
         add_entity(graph, shape.uri)
-        graph.add((shape.uri, PROV.wasDerivedFrom, add_file_source(graph, shape.file)))
+        suffix = PurePath(shape.file.path).suffix.lower()
+        fmt = MediaType.STL if suffix == ".stl" else MediaType.OBJ if suffix == ".obj" else None
+        graph.add((shape.uri, PROV.wasDerivedFrom, add_file_source(graph, shape.file, fmt)))
     add_shape_scale(graph, shape)
     for role in shape.roles:
         graph.add((shape.uri, RDF.type, role.value))

@@ -25,22 +25,19 @@ class UniformDistribution:
         self.parent = parent
         self.dimension = dimension
         if self.dimension < 1:
-            raise ValueError(
-                f"UniformDistribution ({self.parent}): dimension not positive {self.dimension}"
-            )
+            raise ValueError(f"UniformDistribution: dimension not positive {self.dimension}")
         self.lower = lower
         self.upper = upper
         len_lower = len(self.lower.values)
         len_upper = len(self.upper.values)
         if len_lower != self.dimension or len_upper != self.dimension:
             raise ValueError(
-                f"UniformDistribution ({self.parent}): dimension ({self.dimension}) doesn't match"
+                f"UniformDistribution: dimension ({self.dimension}) doesn't match"
                 f" number of lower ({len_lower}) or upper ({len_upper}) values"
             )
         if any(low >= high for low, high in zip(self.lower.values, self.upper.values)):
             raise ValueError(
-                f"({self.parent})UniformDistribution.lower must be strictly"
-                " less than upper for every component"
+                "UniformDistribution.lower must be strictly less than upper for every component"
             )
 
 
@@ -63,9 +60,7 @@ class NormalDistribution:
         self.parent = parent
         self.dimension = dimension
         if self.dimension < 1:
-            raise ValueError(
-                f"NormalDistribution ({self.parent}): dimension not positive {self.dimension}"
-            )
+            raise ValueError(f"NormalDistribution: dimension not positive {self.dimension}")
         self.mean_vector = mean_vector
         if self.mean_vector is None:
             self.mean_scalar = mean_scalar
@@ -73,6 +68,8 @@ class NormalDistribution:
             self.mean_scalar = None
         self.std_dev = std_dev if covariance is None else None
         self.covariance = covariance
+        if self.std_dev is not None and self.std_dev < 0:
+            raise ValueError(f"NormalDistribution: std-dev must be nonnegative, got {self.std_dev}")
 
 
 class UniformRotationDistribution:

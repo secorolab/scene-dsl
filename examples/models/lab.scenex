@@ -18,11 +18,11 @@ ktree (ns=lab_rob) arm1_gripper {
     joints {
         fixed g_mount_on_pinch_site {
             parent: <arm1.bracelet_link.pinch_site>
-            child: <gripper.g_base_mount.g_mount_interface>
+            child: <gripper.base_mount.mount_interface>
         }
         serial {
             root: <arm1.base_link.base_link_origin>
-            tip: <gripper.g_base.g_pinch>
+            tip: <gripper.base.pinch>
         }
     }
 }
@@ -300,14 +300,14 @@ scene inst (ns=scene_lab_mjc) pickplace_scene_mjc {
 
     obj <pickplace_objects.box1> {
         model box1-mjc as mjcf { sys path = '~/.cache/mj_kdl_wrapper/assets/cube.xml'
-            map body <lab_graph.box1_body> to "cube"
+            map body <lab_graph.box1_body> to "root"
         }
     }
 
     obj <ws_objects.dining_table> {
         model mjc-table as mjcf { sys path = '~/.cache/mj_kdl_wrapper/assets/table.xml' }
         model mjc-ros as mjcf { ros pkg = "test_pkg", path = "assets/table.xml"
-            map body <world_tree.table_body> to "table"
+            map body <world_tree.table_body> to "root"
         }
     }
 

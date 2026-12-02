@@ -28,11 +28,11 @@ def test_dot_draws_the_chain_across_two_devices():
 
     # the chain runs from the arm's base, across the mount, to the gripper's tip
     assert CHAIN in edges['"arm1/base_link" -> "arm1/shoulder_link"']
-    assert CHAIN in edges['"arm1/bracelet_link" -> "gripper/g_base_mount"']
-    assert CHAIN in edges['"gripper/g_base_mount" -> "gripper/g_base"']
+    assert CHAIN in edges['"arm1/bracelet_link" -> "gripper/base_mount"']
+    assert CHAIN in edges['"gripper/base_mount" -> "gripper/base"']
 
     # a branch off the chain is drawn, but is not the chain
-    assert CHAIN not in edges['"gripper/g_base" -> "gripper/g_left_driver"']
+    assert CHAIN not in edges['"gripper/base" -> "gripper/left_driver"']
     # arm2 declares no chain of its own, so none of it is picked out
     assert CHAIN not in edges['"arm2/base_link" -> "arm2/shoulder_link"']
 
@@ -61,6 +61,6 @@ def test_dot_draws_a_chain_tip_that_is_a_frame_on_its_body():
         )
     )
 
-    assert '"gripper/g_base/g_pinch" [label="g_pinch"' in dot
+    assert '"gripper/base/pinch" [label="pinch"' in dot
     # nothing moves to a frame, so it hangs off its body without a joint
-    assert '"gripper/g_base" -> "gripper/g_base/g_pinch" [style=dotted' in dot
+    assert '"gripper/base" -> "gripper/base/pinch" [style=dotted' in dot

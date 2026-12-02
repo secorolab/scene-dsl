@@ -72,10 +72,6 @@ from scene_dsl.rdf_parser.kinematics import RigidBodyModel
 
 from .test_common import MODELS_DIR, write_example_scene
 
-ZERO_POSE = (
-    "pose default_pose { xyz: (0.0, 0.0, 0.0) m orientation: euler { angles: (0.0, 0.0, 0.0) } }"
-)
-
 
 def test_top_level_template_is_a_kinematic_tree_spec():
     model = scenex_metamodel().model_from_str(
@@ -294,12 +290,12 @@ def test_scenex_mass_quantity_validation(tmp_path):
     write_example_scene(tmp_path)
     model_path = tmp_path / "mass_quantity.scenex"
     model_path.write_text(
-        f"""import "example.scene"
+        """import "example.scene"
 ns n = "https://example.test/"
-ktree (ns=n) world_tree {{ root: <cup_body.cup_root>
-    body cup_body {{
-        frame cup_root {{ {ZERO_POSE} }}
-        inertia {{
+ktree (ns=n) world_tree { root: <cup_body.cup_root>
+    body cup_body {
+        frame cup_root { }
+        inertia {
             frame: <cup_root>
             mass: 0.0 kg
             inertia-matrix: (
@@ -307,16 +303,16 @@ ktree (ns=n) world_tree {{ root: <cup_body.cup_root>
                 (0.0, 1.0, 0.0),
                 (0.0, 0.0, 1.0)
             ) kg*m^2
-        }}
-    }}
-    joints {{ }}
-}}
-scene inst (ns=n) sx {{
+        }
+    }
+    joints { }
+}
+scene inst (ns=n) sx {
     scene: <s>
-    kgraph (ns=n) world_tree_graph {{ anchor: <world_tree.cup_body.cup_root>
+    kgraph (ns=n) world_tree_graph { anchor: <world_tree.cup_body.cup_root>
         tree <world_tree>
-    }}
-}}
+    }
+}
 """
     )
 
@@ -879,11 +875,11 @@ def test_a_template_composing_a_tree_is_rejected(tmp_path):
     """A template is copied whole, so it composes nothing: there is no syntax for it."""
     write_example_scene(tmp_path)
     (tmp_path / "device.ktree").write_text(
-        """ktree grip_tree { root: <g_base.g_root>
-    body g_base { frame g_root { } }
+        """ktree grip_tree { root: <base.g_root>
+    body base { frame g_root { } }
     joints { }
 }
-ktree arm_tree { root: <grip_tree.g_base.g_root>
+ktree arm_tree { root: <grip_tree.base.g_root>
     tree <grip_tree>
     body arm_base { frame arm_root { } }
     joints { }
@@ -1184,7 +1180,7 @@ def test_arm_and_gripper_compose_into_one_chain():
         URIRef(f"{scene_ns}robots/arm1/joint_{i}") for i in range(1, 8)
     } | {
         URIRef(f"{scene_ns}robots/arm1_gripper/g_mount_on_pinch_site"),
-        URIRef(f"{scene_ns}robots/gripper/g_base_on_mount"),
+        URIRef(f"{scene_ns}robots/gripper/base_on_mount"),
     }
     assert (
         chain,
@@ -1194,7 +1190,7 @@ def test_arm_and_gripper_compose_into_one_chain():
     assert (
         chain,
         URI_KC_EXT_PRED_TIP,
-        URIRef(f"{scene_ns}robots/gripper/g_base/g_pinch"),
+        URIRef(f"{scene_ns}robots/gripper/base/pinch"),
     ) in graph
 
 

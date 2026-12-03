@@ -14,7 +14,7 @@ from .test_common import write_example_scene
 SHIPPED_ROBOTS = {
     "eddie_base": ("eddie_base_tree", "base_footprint.base_footprint_origin"),
     "kinova_gen3_7dof": ("kinova_tree", "base_link.base_link_origin"),
-    "robotiq_2f85": ("gripper_tree", "g_base_mount.g_base_mount_origin"),
+    "robotiq_2f85": ("gripper_tree", "base_mount.base_mount_origin"),
     "ur10e": ("ur10e_tree", "base.base_origin"),
 }
 

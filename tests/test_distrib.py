@@ -205,3 +205,30 @@ def test_pose_paths_resolve_concrete_and_sampled_coordinates():
             ).as_matrix(),
             table_transform.as_matrix() @ object_transform,
         )
+
+
+@pytest.mark.parametrize(
+    "spec, message",
+    [
+        ("uniform { dimension: 0 lower: (0) upper: (1) }", "dimension not positive 0"),
+        ("normal { dimension: 0 mean: 0.0 std-dev: 1.0 }", "dimension not positive 0"),
+        ("uniform { dimension: 2 lower: (0) upper: (1, 2) }", "number of lower"),
+        ("uniform { dimension: 2 lower: (0, 0) upper: (1) }", "number of lower"),
+        ("uniform { dimension: 1 lower: (1) upper: (1) }", "strictly less than upper"),
+        ("uniform { dimension: 1 lower: (2) upper: (1) }", "strictly less than upper"),
+        ("normal { dimension: 1 mean: 0.0 std-dev: -1.0 }", "std-dev must be nonnegative"),
+    ],
+)
+def test_invalid_distribution_reports_constructor_error(spec, message):
+    with pytest.raises(ValueError, match=message):
+        scenex_metamodel().model_from_str(
+            'ns n = "https://example.test/"\n' + f"distrib (ns=n) d {{ {spec} }}"
+        )
+
+
+def test_normal_accepts_zero_standard_deviation():
+    model = scenex_metamodel().model_from_str(
+        'ns n = "https://example.test/"\n'
+        "distrib (ns=n) d { normal { dimension: 1 mean: 0.0 std-dev: 0.0 } }"
+    )
+    assert model.distributions[0].spec.std_dev == 0.0

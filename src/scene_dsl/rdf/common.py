@@ -2,6 +2,7 @@
 from pathlib import Path
 from typing import Any
 
+from rdf_utils import MediaType
 from rdf_utils.models.prov import (
     add_directory_location,
     add_file_entity,
@@ -46,12 +47,10 @@ def add_vector_xyz(graph: Graph, node: URIRef, vect: FloatVector) -> None:
     graph.add((node, URI_GEOM_PRED_Z, Literal(z)))
 
 
-def add_file_source(graph: Graph, spec: SystemPath | PackagePath) -> URIRef:
-    """The file SPEC names, as a `prov:Entity` at its location; returns the file's URI.
-
-    A relative system path is under the directory of the model file declaring it; a package
-    path is under the package's purl.
-    """
+def add_file_source(
+    graph: Graph, spec: SystemPath | PackagePath, fmt: MediaType | None = None
+) -> URIRef:
+    """The file SPEC names as a `prov:Entity` at its location, with media type FMT if given."""
     if isinstance(spec, PackagePath):
         if spec.kind is PackageKind.ROS:
             root = load_ros_pkg_prov(graph, spec.pkg).purl
@@ -72,4 +71,4 @@ def add_file_source(graph: Graph, spec: SystemPath | PackagePath) -> URIRef:
             root = add_directory_location(graph, Path(model_file).resolve().parent)
     else:
         raise TypeError(f"Unhandled file specification type: {type(spec).__name__}")
-    return add_file_entity(graph, root, spec.path)
+    return add_file_entity(graph, root, spec.path, fmt=fmt)

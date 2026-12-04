@@ -11,6 +11,7 @@ from rdf_utils.models.vocab import (
     URI_ENV_PRED_OF_OBJ,
     URI_ENV_TYPE_MOD_OBJ,
     URI_ENV_TYPE_OBJ_MODEL,
+    URI_EXEC_PRED_HAS_KINEMATICS,
     URI_EXEC_PRED_HAS_MAPPING,
     URI_EXEC_PRED_HAS_MODELLED_AGN,
     URI_EXEC_PRED_HAS_MODELLED_OBJ,
@@ -31,6 +32,7 @@ from rdf_utils.namespace import (
     NS_MM_SHAPES,
 )
 from rdflib import DCTERMS, RDF, Graph, Literal, URIRef
+from rdflib.namespace import SOSA
 from textx import get_metamodel, textx_isinstance
 
 from scene_dsl.classes.scenex import (
@@ -41,13 +43,14 @@ from scene_dsl.classes.scenex import (
     ModelledObject,
     ModelledObjectSet,
     SceneInstance,
+    SensorMapping,
     TreeMapping,
 )
 from scene_dsl.rdf.common import add_file_source, add_py_module_attr
 from scene_dsl.rdf.distrib import add_distribution
 from scene_dsl.rdf.ktree import add_kinematic_graph, add_kinematic_tree
 from scene_dsl.rdf.scene import add_scene_model
-from scene_dsl.rdf.sensors import add_sensors
+from scene_dsl.rdf.sensors import OBSERVED_QUANTITIES, add_sensors
 from scene_dsl.rdf_parser.vocab import (
     NS_MJCF,
     NS_URDF,
@@ -128,6 +131,15 @@ def add_element_model(
     # the model itself. What it maps says its kind, so it needs no type of its own.
     for mapping in elem_model.mappings:
         target = mapping.target
+        if isinstance(mapping, SensorMapping) and mapping.channels:
+            # a model may give each observed quantity an element of its own
+            for channel in mapping.channels:
+                channel_uri = URIRef(f"{mapping.uri}/{channel.measure}")
+                graph.add((elem_model.uri, URI_EXEC_PRED_HAS_MAPPING, channel_uri))
+                graph.add((channel_uri, URI_EXEC_PRED_MAPS, target.uri))
+                graph.add((channel_uri, URI_EXEC_PRED_MODEL_ENTITY, Literal(channel.entity)))
+                graph.add((channel_uri, SOSA.observes, OBSERVED_QUANTITIES[channel.measure]))
+            continue
         graph.add((elem_model.uri, URI_EXEC_PRED_HAS_MAPPING, mapping.uri))
         graph.add((mapping.uri, URI_EXEC_PRED_MAPS, target.uri))
         if mapping.entity is not None:
@@ -238,6 +250,7 @@ def add_modelled_scene(
     if scene_inst.kgraph is not None:
         _ensure_unique_scene_uri(scene_inst.kgraph.uri, scene_inst, seen_model_uris)
         add_kinematic_graph(graph, scene_inst.kgraph, seen_trees=seen_ktrees)
+        graph.add((scene_inst.uri, URI_EXEC_PRED_HAS_KINEMATICS, scene_inst.kgraph.uri))
 
     for model in scene_inst.models:
         add_element_model(

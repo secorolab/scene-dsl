@@ -35,11 +35,19 @@ class SensorBase(IHasNamespace):
         return self._uri
 
 
+CAMERA_OBSERVES = {
+    "rgb": ["image"],
+    "depth": ["depth-image"],
+    "rgbd": ["image", "depth-image"],
+}
+
+
 class CameraSensorSpec(SensorBase):
     cam_type: str
     resolution: IntVector
     fov: float
     fov_unit: str
+    observes: list[str]
 
     def __init__(
         self,
@@ -60,6 +68,7 @@ class CameraSensorSpec(SensorBase):
         self.resolution = resolution
         self.fov = fov
         self.fov_unit = fov_unit
+        self.observes = CAMERA_OBSERVES[cam_type]
 
 
 class ForceTorqueSensorSpec(SensorBase):

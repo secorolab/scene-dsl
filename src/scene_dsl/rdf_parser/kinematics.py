@@ -203,9 +203,9 @@ class InertiaModel(ModelBase):
         )
 
 
-def sampled_pose_of(frame: URIRef, graph: Graph) -> PoseCoordModel | None:
-    """The coordinate of the frame's own pose if its position or orientation is a
-    SampledQuantity left to draw."""
+def sampled_pose_coord_of(frame: URIRef, graph: Graph) -> PoseCoordModel | None:
+    """The coordinate of the pose placing the frame, when its position or orientation is a
+    SampledQuantity left to draw: the frame is placed once it is drawn, not when read."""
     poses = [
         PoseModel(pose_id=pose, graph=graph)
         for _wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
@@ -276,7 +276,7 @@ class RigidBodyModel(ModelBase):
         coordinate of its own pose when sampled."""
         poses = {self.root_frame.id: RigidTransform.identity()}
         for frame in self.frames - {self.root_frame.id}:
-            pose = sampled_pose_of(frame, graph) or get_transform_between_frames(
+            pose = sampled_pose_coord_of(frame, graph) or get_transform_between_frames(
                 frame, self.root_frame.id, graph, reverse=True
             )
             if pose is not None:

@@ -33,7 +33,7 @@ from scene_dsl.rdf_parser.kinematics import (
     RevoluteJointModel,
     kinematic_graphs,
     kinematic_trees,
-    sampled_pose_of,
+    sampled_pose_coord_of,
 )
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 
@@ -640,10 +640,10 @@ def test_a_frame_whose_own_pose_has_a_sampled_part_has_a_sampled_pose(tmp_path):
     coord = f"{MARKER_POSE}-position-coord"
     _drop_values(graph, coord, (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z))
 
-    sampled = sampled_pose_of(MARKER, graph)
+    sampled = sampled_pose_coord_of(MARKER, graph)
     assert sampled.relation.wrt_id == URIRef(f"{NS}arm/link1/link1_origin")
     assert sampled.position_coord.id == URIRef(coord)
-    assert sampled_pose_of(URIRef(f"{NS}arm/link1/tcp"), graph) is None
+    assert sampled_pose_coord_of(URIRef(f"{NS}arm/link1/tcp"), graph) is None
 
 
 def test_a_mount_is_the_fixed_joint_a_body_hangs_by(tmp_path):

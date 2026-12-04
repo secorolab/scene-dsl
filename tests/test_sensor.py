@@ -197,7 +197,7 @@ scene inst (ns=n) sx {
     assert isinstance(camera, CameraModel)
     assert (camera.kind, camera.width, camera.height) == (CAMERA_TYPES["rgb"], 640, 480)
     assert camera.fov == pytest.approx(math.radians(45))
-    assert camera.observes == {OBSERVED_QUANTITIES["color-image"]: "wrist_cam"}
+    assert camera.observes == {OBSERVED_QUANTITIES["image"]: "wrist_cam"}
     # a sensor's mapping names what measures it, not a body or tree the model moves
     [model] = instance.agent_models[robot.agn.uri].values()
     assert {

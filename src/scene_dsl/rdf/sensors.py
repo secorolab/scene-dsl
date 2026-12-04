@@ -38,7 +38,7 @@ OBSERVED_QUANTITIES = {
     "angular-velocity": URI_QUDT_QK_ANG_VEL,
     "linear-acceleration": URI_QUDT_QK_LIN_ACCEL,
     "orientation": NS_MM_SENS["orientation"],
-    "color-image": NS_MM_SENS["color-image"],
+    "image": NS_MM_SENS["image"],
     "depth-image": NS_MM_SENS["depth-image"],
 }
 

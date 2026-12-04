@@ -36,9 +36,9 @@ class SensorBase(IHasNamespace):
 
 
 CAMERA_OBSERVES = {
-    "rgb": ["color-image"],
+    "rgb": ["image"],
     "depth": ["depth-image"],
-    "rgbd": ["color-image", "depth-image"],
+    "rgbd": ["image", "depth-image"],
 }
 
 

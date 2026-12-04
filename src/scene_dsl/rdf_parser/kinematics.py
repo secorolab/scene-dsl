@@ -25,8 +25,6 @@ from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import ModelBase
 from rdf_utils.models.geom_coord import (
     PoseCoordModel,
-    get_coord_vectorxyz,
-    get_orientation_coord_vals,
     get_pose_coords,
     get_transform_between_frames,
     get_translation_between_points,
@@ -35,7 +33,6 @@ from rdf_utils.models.geom_rel import FrameModel, PoseModel, relation_neighbors
 from rdf_utils.models.vocab import (
     URI_ACT_PRED_JOINT,
     URI_ACT_PRED_ROTOR_INERTIA,
-    URI_DISTRIB_TYPE_SAMPLED_QUANTITY,
     URI_DYN_PRED_ABOUT,
     URI_DYN_PRED_IXX,
     URI_DYN_PRED_IXY,
@@ -209,19 +206,18 @@ class InertiaModel(ModelBase):
 def sampled_pose_of(frame: URIRef, graph: Graph) -> PoseCoordModel | None:
     """The coordinate of the frame's own pose if its position or orientation is a
     SampledQuantity left to draw."""
-    for _wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False):
-        _, coords = next(get_pose_coords(graph, [PoseModel(pose_id=pose, graph=graph)]))
-        for coord in coords:
-            position_coord, orientation_coord = coord.position_coord, coord.orientation_coord
-            if (
-                URI_DISTRIB_TYPE_SAMPLED_QUANTITY in position_coord.types
-                and get_coord_vectorxyz(position_coord, graph) is None
-            ) or (
-                URI_DISTRIB_TYPE_SAMPLED_QUANTITY in orientation_coord.types
-                and get_orientation_coord_vals(orientation_coord, graph) is None
-            ):
-                return coord
-    return None
+    poses = [
+        PoseModel(pose_id=pose, graph=graph)
+        for _wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
+    ]
+    return next(
+        (
+            coord
+            for _pose, coords in get_pose_coords(graph, poses, sampled=True)
+            for coord in coords
+        ),
+        None,
+    )
 
 
 class RigidBodyModel(ModelBase):

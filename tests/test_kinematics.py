@@ -641,8 +641,8 @@ def test_a_frame_whose_own_pose_has_a_sampled_part_has_a_sampled_pose(tmp_path):
     _drop_values(graph, coord, (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z))
 
     sampled = sampled_pose_of(MARKER, graph)
-    assert sampled.wrt == URIRef(f"{NS}arm/link1/link1_origin")
-    assert sampled.position == URIRef(coord)
+    assert sampled.relation.wrt_id == URIRef(f"{NS}arm/link1/link1_origin")
+    assert sampled.position_coord.id == URIRef(coord)
     assert sampled_pose_of(URIRef(f"{NS}arm/link1/tcp"), graph) is None
 
 

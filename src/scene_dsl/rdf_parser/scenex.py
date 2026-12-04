@@ -24,16 +24,13 @@ from rdflib import DCTERMS, RDF, Graph, URIRef
 from rdflib.namespace import SOSA
 
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, load_attr_has_config
-from scene_dsl.rdf_parser.kinematics import (
+from scene_dsl.rdf_parser.kinematics import KinematicTreeModel, RigidBodyModel, root_frame_of
+from scene_dsl.rdf_parser.mappings import (
     MAPPABLE_TYPES,
-    KinematicMapping,
-    KinematicTreeModel,
     MappedModel,
-    RigidBodyModel,
-    get_kinematic_mapping,
-    get_kinematic_mappings,
-    load_attr_kinematic_mappings,
-    root_frame_of,
+    ModelMapping,
+    get_model_mappings,
+    load_attr_model_mappings,
 )
 from scene_dsl.rdf_parser.scene import SceneModel
 from scene_dsl.rdf_parser.sensors import CameraModel, SensorModel
@@ -42,7 +39,7 @@ from scene_dsl.rdf_parser.vocab import URI_BDD_PRED_OF_SCENE, URI_SENS_TYPE_CAME
 DEFAULT_MODEL_LOADERS: tuple[AttrLoaderProtocol, ...] = (
     load_py_module_attr,
     load_attr_has_config,
-    load_attr_kinematic_mappings,
+    load_attr_model_mappings,
 )
 
 
@@ -119,25 +116,26 @@ class SceneInstanceModel(ModelBase):
             for sensor_id in graph.objects(modelled_id, SOSA.hosts):
                 is_camera = (sensor_id, RDF.type, URI_SENS_TYPE_CAMERA) in graph
                 sensor_type = CameraModel if is_camera else SensorModel
-                sensors[sensor_id] = sensor_type(sensor_id, graph, self.agent_models[agent_id])
+                sensors[sensor_id] = sensor_type(
+                    sensor_id, graph, self.agent_models[agent_id].values()
+                )
 
         self.mappings = [
-            MappedModel(element, mapped, mapping)
+            MappedModel(element, mapping)
             # an object's or agent's mapping comes before the scene's copy of its selection
             for element, models in chain(
                 self.object_models.items(), self.agent_models.items(), [(None, self.models)]
             )
-            for mapped in models.values()
-            if mapped.has_attr(URI_EXEC_PRED_HAS_MAPPING)
-            for mapping in get_kinematic_mappings(mapped)
+            for model in models.values()
+            for mapping in get_model_mappings(model)
         ]
         self.mappings_by_target = {}
         for each in self.mappings:
             self.mappings_by_target.setdefault(each.mapping.target_id, []).append(each)
         self.located = {
-            each.model.id
+            each.mapping.model_id
             for each in self.mappings
-            if (each.model.id, DCTERMS.source, None) in graph
+            if (each.mapping.model_id, DCTERMS.source, None) in graph
         }
 
     def mapped_model(
@@ -155,7 +153,7 @@ class SceneInstanceModel(ModelBase):
             return None
         for holding_tree in kinematic_tree.trees_holding(body):
             for each in self.mappings_by_target.get(holding_tree.id, ()):
-                located = each.model.id in self.located
+                located = each.mapping.model_id in self.located
                 if located and each.mapping.target_type == URI_GEOM_TYPE_KTREE:
                     return each
         return None
@@ -164,7 +162,7 @@ class SceneInstanceModel(ModelBase):
         matched_ids = [
             mapping.target_id
             for model in self.models.values()
-            for mapping in get_kinematic_mappings(model, URI_GEOM_TYPE_RIGID_BODY)
+            for mapping in get_model_mappings(model, URI_GEOM_TYPE_RIGID_BODY)
             if mapping.entity == name
         ]
 
@@ -200,7 +198,7 @@ class SceneInstanceModel(ModelBase):
         element_id: URIRef,
         resource_types: set[URIRef],
         graph: Graph,
-    ) -> tuple[ModelBase, KinematicMapping, FrameModel] | None:
+    ) -> tuple[ModelBase, ModelMapping, FrameModel] | None:
         """Resolve one compatible resource, mapping, and root frame for an element."""
         models = self.object_models.get(element_id)
         if models is None:
@@ -217,7 +215,7 @@ class SceneInstanceModel(ModelBase):
         resource = resources[0]
         mappings = [
             mapping
-            for mapping in get_kinematic_mappings(resource)
+            for mapping in get_model_mappings(resource)
             if mapping.target_type in MAPPABLE_TYPES
         ]
         if not mappings:
@@ -286,14 +284,13 @@ class SceneInstanceModel(ModelBase):
 
                 model = ModelBase(node_id=model_id, graph=graph)
                 model_loader.load_attributes(graph=graph, model=model)
-                selected = selected_mapping_ids & set(
-                    graph.objects(model_id, URI_EXEC_PRED_HAS_MAPPING)
+                selected = tuple(
+                    mapping
+                    for mapping in get_model_mappings(model)
+                    if mapping.id in selected_mapping_ids
                 )
                 if selected:
-                    model.set_attr(
-                        URI_EXEC_PRED_HAS_MAPPING,
-                        tuple(get_kinematic_mapping(mapping_id, graph) for mapping_id in selected),
-                    )
+                    model.set_attr(URI_EXEC_PRED_HAS_MAPPING, selected)
                 if model.has_attr(URI_EXEC_PRED_HAS_CONFIG):
                     previous = configured.get(element_id)
                     if previous is not None:

@@ -20,7 +20,7 @@ from textx import TextXSemanticError
 from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.scenex import create_scenex_model_graph
 from scene_dsl.rdf.sensors import CAMERA_TYPES, OBSERVED_QUANTITIES, URI_QUDT_PRED_VALUE
-from scene_dsl.rdf_parser.kinematics import get_kinematic_mappings
+from scene_dsl.rdf_parser.mappings import get_model_mappings
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 from scene_dsl.rdf_parser.sensors import CameraModel, SensorModel, get_update_rate
 from scene_dsl.rdf_parser.vocab import (
@@ -95,7 +95,7 @@ def test_lab_scenex_agent_tree_link_and_sensors_emit_rdf():
 
     assert (ft_sensor.uri, RDF.type, URI_SENS_TYPE_FORCE_TORQUE_SENSOR) in graph
     assert (imu_sensor.uri, RDF.type, URI_SENS_TYPE_IMU) in graph
-    for platform_sensor in (ft_sensor, imu_sensor):
+    for platform_sensor in (sensor, ft_sensor, imu_sensor):
         for observed in platform_sensor.observes:
             assert (
                 platform_sensor.uri,
@@ -190,20 +190,23 @@ scene inst (ns=n) sx {
     assert type(ft) is SensorModel
     assert ft.frame == robot.sensors[0].frame.uri
     assert ft.update_rate == 500.0
-    assert ft.observes == {OBSERVED_QUANTITIES["force"], OBSERVED_QUANTITIES["torque"]}
-    assert ft.entities == {
+    assert ft.observes == {
         OBSERVED_QUANTITIES["force"]: "ft_force",
         OBSERVED_QUANTITIES["torque"]: "ft_torque",
     }
     assert isinstance(camera, CameraModel)
     assert (camera.kind, camera.width, camera.height) == (CAMERA_TYPES["rgb"], 640, 480)
     assert camera.fov == pytest.approx(math.radians(45))
-    assert camera.observes == set() and camera.entities == {camera.id: "wrist_cam"}
+    assert camera.observes == {OBSERVED_QUANTITIES["color-image"]: "wrist_cam"}
     # a sensor's mapping names what measures it, not a body or tree the model moves
     [model] = instance.agent_models[robot.agn.uri].values()
-    assert [mapping.target_id for mapping in get_kinematic_mappings(model)] == [
-        robot.models[0].mappings[0].target.uri
-    ]
+    assert {
+        (mapping.target_id, mapping.target_type) for mapping in get_model_mappings(model)
+    } == {
+        (robot.models[0].mappings[0].target.uri, URI_GEOM_TYPE_KTREE),
+        (ft.id, SOSA.Sensor),
+        (camera.id, SOSA.Sensor),
+    }
 
 
 @pytest.mark.parametrize(

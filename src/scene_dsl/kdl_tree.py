@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 from rdf_utils.constraints import ConstraintViolation
+from rdf_utils.models.geom_coord import PoseCoordModel, get_orientation_coord_vals
 from rdf_utils.models.vocab import URI_EXEC_PRED_HAS_KINEMATICS
 from rdf_utils.naming import get_valid_var_name
 from rdflib import Graph, URIRef
@@ -14,7 +15,6 @@ from scene_dsl.rdf_parser.kinematics import (
     KinematicTreeModel,
     RevoluteJointModel,
     RigidBodyModel,
-    SampledPose,
     kinematic_graphs,
 )
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
@@ -75,7 +75,7 @@ def _body_frame_segments(
     for frame, pose in model.pose_by_frame(graph).items():
         if frame == model.root_frame.id:
             continue
-        if isinstance(pose, SampledPose):
+        if isinstance(pose, PoseCoordModel):
             sampled[frame] = pose
             continue
         names[frame] = f"{body_name}/{split_uri(frame)[1]}"
@@ -90,17 +90,19 @@ def _body_frame_segments(
             }
         )
     unplaced = []
-    for frame, sampled_pose in sampled.items():
-        if isinstance(sampled_pose.orientation, URIRef):
+    for frame, pose_coord in sampled.items():
+        rotation = get_orientation_coord_vals(pose_coord.orientation_coord, graph)
+        if rotation is None:
             raise ConstraintViolation(
                 "kinematics",
                 f"frame '{frame}' leaves its orientation to be sampled -- a KDL segment is fixed "
                 "when the tree is built, all but a position sampled at start",
             )
-        if sampled_pose.wrt not in names:
+        wrt = pose_coord.relation.wrt_id
+        if wrt not in names:
             raise ConstraintViolation(
                 "kinematics",
-                f"frame '{frame}' has no position and is posed against '{sampled_pose.wrt}', which "
+                f"frame '{frame}' has no position and is posed against '{wrt}', which "
                 f"body '{model.id}' does not place: there is no segment to hang it off",
             )
         names[frame] = f"{body_name}/{split_uri(frame)[1]}"
@@ -108,10 +110,10 @@ def _body_frame_segments(
             {
                 "name": names[frame],
                 "iri": str(frame),
-                "parent": names[sampled_pose.wrt],
+                "parent": names[wrt],
                 "body": body_name,
-                "rotation": sampled_pose.orientation,
-                "position_coord": sampled_pose.position,
+                "rotation": rotation,
+                "position_coord": pose_coord.position_coord.id,
             }
         )
     return segments, names, unplaced
@@ -242,7 +244,7 @@ def _owning_instance(
     ]
     models_by_owner = {
         tuple(
-            mapped.model.id if (mapped := owner.mapped_model(body, tree)) else None
+            mapped.mapping.model_id if (mapped := owner.mapped_model(body, tree)) else None
             for body in bodies_without_stated_inertia
         )
         for owner in owners

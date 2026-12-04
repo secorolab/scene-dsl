@@ -330,12 +330,20 @@ def check_model_mappings(model, metamodel):
     for scene_inst in get_children_of_type(SceneInstance, model):
         described: dict[int, ElementModel] = {}
         for elem_model in get_children_of_type(ElementModel, scene_inst):
+            if isinstance(elem_model.parent, ModelledObjectSet) and elem_model.mappings:
+                raise TextXSemanticError(
+                    f"model '{elem_model.name}' of object set "
+                    f"'{elem_model.parent.obj_set.name}' maps "
+                    f"'{elem_model.mappings[0].target.name}': every object of the set shares the "
+                    "model, and one tree, body or sensor cannot be each of them",
+                    **get_location(elem_model.mappings[0]),
+                )
             for mapping in elem_model.mappings:
                 target = mapping.target
                 if target is None:
                     continue
                 if isinstance(mapping, SensorMapping) and mapping.channels:
-                    observes = [] if isinstance(target, CameraSensorSpec) else target.observes
+                    observes = target.observes
                     measures = [channel.measure for channel in mapping.channels]
                     if len(set(measures)) != len(measures) or not set(measures) <= set(observes):
                         raise TextXSemanticError(

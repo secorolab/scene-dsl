@@ -22,14 +22,14 @@ from itertools import pairwise
 
 import numpy as np
 from rdf_utils.constraints import ConstraintViolation
-from rdf_utils.models.common import ModelBase, get_node_types
+from rdf_utils.models.common import ModelBase
 from rdf_utils.models.geom_coord import (
+    PoseCoordModel,
     get_coord_vectorxyz,
     get_orientation_coord_vals,
     get_pose_coords,
     get_transform_between_frames,
     get_translation_between_points,
-    to_metres,
 )
 from rdf_utils.models.geom_rel import FrameModel, PoseModel, relation_neighbors
 from rdf_utils.models.vocab import (
@@ -47,9 +47,6 @@ from rdf_utils.models.vocab import (
     URI_DYN_PRED_OF_BODY,
     URI_DYN_PRED_OF_INERTIA,
     URI_DYN_TYPE_RIGID_BODY_INERTIA,
-    URI_EXEC_PRED_HAS_MAPPING,
-    URI_EXEC_PRED_MAPS,
-    URI_EXEC_PRED_MODEL_ENTITY,
     URI_GEOM_PRED_LINES,
     URI_GEOM_PRED_ORIGIN,
     URI_GEOM_PRED_SIMPLICES,
@@ -61,7 +58,6 @@ from rdf_utils.models.vocab import (
     URI_GEOM_TYPE_KTREE,
     URI_GEOM_TYPE_POSE,
     URI_GEOM_TYPE_RIGID_BODY,
-    URI_GEOM_TYPE_VECTOR_XYZ,
     URI_KC_EXT_PRED_ANCHOR,
     URI_KC_EXT_PRED_OF_JOINT,
     URI_KC_EXT_PRED_ROOT,
@@ -82,11 +78,12 @@ from rdf_utils.models.vocab import (
     URI_SHAPES_PRED_ATTACHED_TO_FRAME,
 )
 from rdflib import RDF, Graph, Literal, URIRef
-from rdflib.namespace import SOSA, split_uri
-from scipy.spatial.transform import RigidTransform, Rotation
+from rdflib.namespace import split_uri
+from scipy.spatial.transform import RigidTransform
 
 from scene_dsl.rdf_parser.common import ensure_one_obj_literal, ensure_one_obj_uri
 from scene_dsl.rdf_parser.mapped_inertia import read_body_inertia
+from scene_dsl.rdf_parser.mappings import MappedModel
 from scene_dsl.rdf_parser.shapes import ShapeModel
 
 MASS_IN_KG = {URI_QUDT_UNIT_KG: 1.0, URI_QUDT_UNIT_G: 1e-3}
@@ -136,78 +133,6 @@ def root_frame_of(node: URIRef, graph: Graph) -> FrameModel:
     if frame is None:
         raise ConstraintViolation("kinematics", f"'{node}' declares no root frame")
     return FrameModel(frame_id=frame, graph=graph)
-
-
-MAPPABLE_TYPES = {URI_GEOM_TYPE_RIGID_BODY, URI_GEOM_TYPE_KTREE}
-
-
-@dataclass
-class KinematicMapping:
-    target_id: URIRef
-    target_type: URIRef
-    entity: str | None = None
-
-
-def get_kinematic_mapping(mapping_id: URIRef, graph: Graph) -> KinematicMapping:
-    target_uri = ensure_one_obj_uri(graph=graph, subject=mapping_id, predicate=URI_EXEC_PRED_MAPS)
-    if target_uri is None:
-        raise ValueError(f"mapping '{mapping_id}' does not map to an URI target")
-
-    target_types = get_node_types(graph=graph, node_id=target_uri) & MAPPABLE_TYPES
-    if len(target_types) != 1:
-        raise ValueError(f"mapping '{mapping_id}' target '{target_uri}' must be one body or tree")
-
-    entity_literal = ensure_one_obj_literal(
-        graph=graph, subject=mapping_id, predicate=URI_EXEC_PRED_MODEL_ENTITY
-    )
-
-    entity = None
-    if entity_literal is not None:
-        entity = entity_literal.toPython()
-
-        if not isinstance(entity, str):
-            raise TypeError(f"mapping '{mapping_id}' entity must be a string")
-
-    return KinematicMapping(target_uri, target_types.pop(), entity=entity)
-
-
-def load_attr_kinematic_mappings(graph: Graph, model: ModelBase, **kwargs: object) -> None:
-    mappings = []
-    targets = set()
-    for mapping_id in graph.objects(model.id, URI_EXEC_PRED_HAS_MAPPING):
-        if not isinstance(mapping_id, URIRef):
-            raise TypeError(f"model '{model}' has non-URI mapping: {mapping_id}")
-        target = graph.value(mapping_id, URI_EXEC_PRED_MAPS)
-        if target is not None and (target, RDF.type, SOSA.Sensor) in graph:
-            continue
-        mapping = get_kinematic_mapping(mapping_id, graph)
-        if mapping.target_id in targets:
-            raise ValueError(f"multiple mappings found for target {mapping.target_id}")
-        targets.add(mapping.target_id)
-        mappings.append(mapping)
-    model.set_attr(URI_EXEC_PRED_HAS_MAPPING, tuple(mappings))
-
-
-def get_kinematic_mappings(
-    model: ModelBase, target_type: URIRef | None = None
-) -> tuple[KinematicMapping, ...]:
-    mappings = model.get_attr(URI_EXEC_PRED_HAS_MAPPING)
-    if not isinstance(mappings, tuple) or not all(
-        isinstance(mapping, KinematicMapping) for mapping in mappings
-    ):
-        raise TypeError(f"model '{model}' has no loaded mappings")
-    if target_type is None:
-        return mappings
-    return tuple(mapping for mapping in mappings if mapping.target_type == target_type)
-
-
-@dataclass
-class MappedModel:
-    """A kinematic mapping, the model stating it, and the object or agent the model is of."""
-
-    element: URIRef | None
-    model: ModelBase
-    mapping: KinematicMapping
 
 
 @dataclass
@@ -281,42 +206,21 @@ class InertiaModel(ModelBase):
         )
 
 
-@dataclass
-class SampledPose:
-    """A frame's pose with a sampled part; a sampled part is the IRI of its coordinate."""
-
-    wrt: URIRef
-    position: np.ndarray | URIRef
-    orientation: Rotation | URIRef
-
-
-def sampled_pose_of(frame: URIRef, graph: Graph) -> SampledPose | None:
-    """The frame's own pose if its position or orientation is a SampledQuantity."""
-    for wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False):
+def sampled_pose_of(frame: URIRef, graph: Graph) -> PoseCoordModel | None:
+    """The coordinate of the frame's own pose if its position or orientation is a
+    SampledQuantity left to draw."""
+    for _wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False):
         _, coords = next(get_pose_coords(graph, [PoseModel(pose_id=pose, graph=graph)]))
         for coord in coords:
             position_coord, orientation_coord = coord.position_coord, coord.orientation_coord
-            if URI_GEOM_TYPE_VECTOR_XYZ not in position_coord.types:
-                continue
-            position = get_coord_vectorxyz(position_coord, graph)
-            orientation = get_orientation_coord_vals(orientation_coord, graph)
-            if position is not None and orientation is not None:
-                continue
             if (
-                position is None and URI_DISTRIB_TYPE_SAMPLED_QUANTITY not in position_coord.types
+                URI_DISTRIB_TYPE_SAMPLED_QUANTITY in position_coord.types
+                and get_coord_vectorxyz(position_coord, graph) is None
             ) or (
-                orientation is None
-                and URI_DISTRIB_TYPE_SAMPLED_QUANTITY not in orientation_coord.types
+                URI_DISTRIB_TYPE_SAMPLED_QUANTITY in orientation_coord.types
+                and get_orientation_coord_vals(orientation_coord, graph) is None
             ):
-                continue
-            unit = graph.value(position_coord.id, URI_QUDT_PRED_UNIT)
-            return SampledPose(
-                wrt=wrt,
-                position=position_coord.id
-                if position is None
-                else np.array(to_metres(position, unit, position_coord.id)),
-                orientation=orientation_coord.id if orientation is None else orientation,
-            )
+                return coord
     return None
 
 
@@ -371,8 +275,9 @@ class RigidBodyModel(ModelBase):
             )
         return pose
 
-    def pose_by_frame(self, graph: Graph) -> dict[URIRef, RigidTransform | SampledPose]:
-        """Every frame of the body that has a pose, with that pose on the body, or sampled."""
+    def pose_by_frame(self, graph: Graph) -> dict[URIRef, RigidTransform | PoseCoordModel]:
+        """Every frame of the body that has a pose, with that pose on the body, or the
+        coordinate of its own pose when sampled."""
         poses = {self.root_frame.id: RigidTransform.identity()}
         for frame in self.frames - {self.root_frame.id}:
             pose = sampled_pose_of(frame, graph) or get_transform_between_frames(
@@ -411,7 +316,7 @@ class RigidBodyModel(ModelBase):
         entity = split_uri(self.id)[1]
         if mapped.mapping.target_id == self.id:
             entity = mapped.mapping.entity or entity
-        mass, com, tensor = read_body_inertia((mapped.model.id, entity), graph)
+        mass, com, tensor = read_body_inertia((mapped.mapping.model_id, entity), graph)
         return MassProperties(mass=mass, com=com, tensor=tensor)
 
 

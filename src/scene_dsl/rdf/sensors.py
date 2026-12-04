@@ -38,6 +38,8 @@ OBSERVED_QUANTITIES = {
     "angular-velocity": URI_QUDT_QK_ANG_VEL,
     "linear-acceleration": URI_QUDT_QK_LIN_ACCEL,
     "orientation": NS_MM_SENS["orientation"],
+    "color-image": NS_MM_SENS["color-image"],
+    "depth-image": NS_MM_SENS["depth-image"],
 }
 
 
@@ -66,6 +68,8 @@ def add_sensors(graph: Graph, agn_model) -> None:
             unit=NS_MM_QUDT_UNIT["HZ"],
             quantity_kind=URI_QUDT_QK_FREQ,
         )
+        for observed in sensor.observes:
+            graph.add((sensor.uri, SOSA.observes, OBSERVED_QUANTITIES[observed]))
 
         if isinstance(sensor, CameraSensorSpec):
             fov_uri = URIRef(f"{sensor.uri}/field-of-view")
@@ -94,6 +98,3 @@ def add_sensors(graph: Graph, agn_model) -> None:
             graph.add((sensor.uri, RDF.type, URI_SENS_TYPE_IMU))
         else:
             raise TypeError(f"Unsupported sensor type: {sensor}")
-
-        for observed in sensor.observes:
-            graph.add((sensor.uri, SOSA.observes, OBSERVED_QUANTITIES[observed]))

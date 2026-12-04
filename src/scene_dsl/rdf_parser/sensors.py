@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
-from collections.abc import Container
+from collections.abc import Iterable
 from math import isfinite, pi
 
 from rdf_utils.models.common import ModelBase
 from rdf_utils.models.vocab import (
-    URI_EXEC_PRED_HAS_MAPPING,
-    URI_EXEC_PRED_MAPS,
-    URI_EXEC_PRED_MODEL_ENTITY,
     URI_QUDT_PRED_UNIT,
     URI_QUDT_PRED_VALUE,
     URI_QUDT_UNIT_DEG,
@@ -15,6 +12,7 @@ from rdf_utils.models.vocab import (
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import SOSA
 
+from scene_dsl.rdf_parser.mappings import get_model_mappings
 from scene_dsl.rdf_parser.vocab import (
     URI_SENS_PRED_CAMERA_KIND,
     URI_SENS_PRED_FIELD_OF_VIEW,
@@ -43,26 +41,30 @@ def get_update_rate(graph: Graph, model: ModelBase) -> float:
 
 
 class SensorModel(ModelBase):
-    """A sensor an agent hosts, with the model entity standing for it or for each quantity it
-    observes."""
+    """A sensor an agent hosts, with every quantity it observes and the entity in the agent's
+    model that produces it, when a model maps one; None otherwise. A mapping of the whole
+    sensor names the entity of every quantity it observes."""
 
     frame: URIRef
     update_rate: float
-    observes: set[URIRef]
-    entities: dict[URIRef, str]  # keyed by the sensor itself or an observed quantity
+    observes: dict[URIRef, str | None]
 
-    def __init__(self, sensor_id: URIRef, graph: Graph, models: Container[URIRef]) -> None:
+    def __init__(self, sensor_id: URIRef, graph: Graph, models: Iterable[ModelBase]) -> None:
         super().__init__(node_id=sensor_id, graph=graph)
         self.frame = graph.value(self.id, URI_SENS_PRED_FRAME)
         self.update_rate = get_update_rate(graph, self)
-        self.observes = set(graph.objects(self.id, SOSA.observes))
-        self.entities = {
-            graph.value(mapping, SOSA.observes) or self.id: str(
-                graph.value(mapping, URI_EXEC_PRED_MODEL_ENTITY)
-            )
-            for mapping in graph.subjects(URI_EXEC_PRED_MAPS, self.id)
-            if graph.value(None, URI_EXEC_PRED_HAS_MAPPING, mapping) in models
-        }
+        self.observes = dict.fromkeys(graph.objects(self.id, SOSA.observes))
+        for model in models:
+            for mapping in get_model_mappings(model, SOSA.Sensor):
+                if mapping.target_id != self.id:
+                    continue
+                if mapping.observes is not None and mapping.observes not in self.observes:
+                    raise ValueError(
+                        f"model '{model.id}' maps '{mapping.observes}' of sensor '{self.id}', "
+                        "which the sensor does not observe"
+                    )
+                for observed in (mapping.observes,) if mapping.observes else list(self.observes):
+                    self.observes[observed] = mapping.entity
 
 
 class CameraModel(SensorModel):
@@ -73,7 +75,7 @@ class CameraModel(SensorModel):
     height: int
     fov: float
 
-    def __init__(self, sensor_id: URIRef, graph: Graph, models: Container[URIRef]) -> None:
+    def __init__(self, sensor_id: URIRef, graph: Graph, models: Iterable[ModelBase]) -> None:
         super().__init__(sensor_id=sensor_id, graph=graph, models=models)
         fov = graph.value(self.id, URI_SENS_PRED_FIELD_OF_VIEW)
         self.kind = graph.value(self.id, URI_SENS_PRED_CAMERA_KIND)

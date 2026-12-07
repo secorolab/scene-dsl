@@ -25,6 +25,8 @@ from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import ModelBase
 from rdf_utils.models.geom_coord import (
     PoseCoordModel,
+    get_coord_vectorxyz,
+    get_orientation_coord_vals,
     get_pose_coords,
     get_transform_between_frames,
     get_translation_between_points,
@@ -33,6 +35,7 @@ from rdf_utils.models.geom_rel import FrameModel, PoseModel, relation_neighbors
 from rdf_utils.models.vocab import (
     URI_ACT_PRED_JOINT,
     URI_ACT_PRED_ROTOR_INERTIA,
+    URI_DISTRIB_TYPE_SAMPLED_QUANTITY,
     URI_DYN_PRED_ABOUT,
     URI_DYN_PRED_IXX,
     URI_DYN_PRED_IXY,
@@ -213,8 +216,16 @@ def sampled_pose_coord_of(frame: URIRef, graph: Graph) -> PoseCoordModel | None:
     return next(
         (
             coord
-            for _pose, coords in get_pose_coords(graph, poses, sampled=True)
+            for _pose, coords in get_pose_coords(graph, poses)
             for coord in coords
+            if (
+                URI_DISTRIB_TYPE_SAMPLED_QUANTITY in coord.position_coord.types
+                and get_coord_vectorxyz(coord.position_coord, graph) is None
+            )
+            or (
+                URI_DISTRIB_TYPE_SAMPLED_QUANTITY in coord.orientation_coord.types
+                and get_orientation_coord_vals(coord.orientation_coord, graph) is None
+            )
         ),
         None,
     )

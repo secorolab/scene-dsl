@@ -50,12 +50,13 @@ from scene_dsl.rdf.common import add_file_source, add_py_module_attr
 from scene_dsl.rdf.distrib import add_distribution
 from scene_dsl.rdf.ktree import add_kinematic_graph, add_kinematic_tree
 from scene_dsl.rdf.scene import add_scene_model
-from scene_dsl.rdf.sensors import OBSERVED_QUANTITIES, add_sensors
+from scene_dsl.rdf.sensors import add_sensors
 from scene_dsl.rdf_parser.vocab import (
     NS_MJCF,
     NS_URDF,
     NS_USD,
     NS_XML,
+    OBSERVED_QUANTITIES,
     URI_BDD_PRED_OF_SCENE,
     URI_MJCF_MUJOCO,
     URI_URDF_ROBOT,

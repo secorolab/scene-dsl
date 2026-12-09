@@ -5,6 +5,7 @@ from rdflib import Namespace, URIRef
 
 from scene_dsl.classes.common import IHasNamespace, IntVector
 from scene_dsl.classes.geom import Frame
+from scene_dsl.rdf_parser.vocab import CAMERA_OBSERVES
 
 
 class SensorBase(IHasNamespace):
@@ -33,13 +34,6 @@ class SensorBase(IHasNamespace):
             # Scoped by the agent carrying it: two robots may each have a 'wrist' camera.
             self._uri = self.namespace[self.scoped()]
         return self._uri
-
-
-CAMERA_OBSERVES = {
-    "rgb": ["image"],
-    "depth": ["depth-image"],
-    "rgbd": ["image", "depth-image"],
-}
 
 
 class CameraSensorSpec(SensorBase):

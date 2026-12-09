@@ -19,11 +19,13 @@ from textx import TextXSemanticError
 
 from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.scenex import create_scenex_model_graph
-from scene_dsl.rdf.sensors import CAMERA_TYPES, OBSERVED_QUANTITIES, URI_QUDT_PRED_VALUE
+from scene_dsl.rdf.sensors import URI_QUDT_PRED_VALUE
 from scene_dsl.rdf_parser.mappings import get_model_mappings
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 from scene_dsl.rdf_parser.sensors import CameraModel, SensorModel, get_update_rate
 from scene_dsl.rdf_parser.vocab import (
+    NS_MM_SENS,
+    OBSERVED_QUANTITIES,
     URI_SENS_PRED_CAMERA_KIND,
     URI_SENS_PRED_FIELD_OF_VIEW,
     URI_SENS_PRED_FRAME,
@@ -86,7 +88,7 @@ def test_lab_scenex_agent_tree_link_and_sensors_emit_rdf():
         )
 
     assert (sensor.uri, RDF.type, URI_SENS_TYPE_CAMERA) in graph
-    assert (sensor.uri, URI_SENS_PRED_CAMERA_KIND, CAMERA_TYPES[sensor.cam_type]) in graph
+    assert (sensor.uri, URI_SENS_PRED_CAMERA_KIND, NS_MM_SENS[sensor.cam_type]) in graph
     assert (
         graph.value(sensor.uri, URI_SENS_PRED_FIELD_OF_VIEW),
         RDF.type,
@@ -195,7 +197,7 @@ scene inst (ns=n) sx {
         OBSERVED_QUANTITIES["torque"]: "ft_torque",
     }
     assert isinstance(camera, CameraModel)
-    assert (camera.kind, camera.width, camera.height) == (CAMERA_TYPES["rgb"], 640, 480)
+    assert (camera.kind, camera.width, camera.height) == (NS_MM_SENS["rgb"], 640, 480)
     assert camera.fov == pytest.approx(math.radians(45))
     assert camera.observes == {OBSERVED_QUANTITIES["image"]: "wrist_cam"}
     # a sensor's mapping names what measures it, not a body or tree the model moves

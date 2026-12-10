@@ -300,7 +300,7 @@ def test_a_body_nothing_states_an_inertia_for_is_an_error(tmp_path):
 
 def test_a_frame_needs_a_pose_to_be_placed_on_its_body(tmp_path):
     """A frame that is not the body's root is somewhere, and the scene has to say where."""
-    [tree], graph = _parse(tmp_path)
+    [tree], _ = _parse(tmp_path)
     base = tree.bodies[_body(tree, "base")]
     [anchor] = [frame for frame in base.frames if _name(frame) == "j1_anchor"]
 

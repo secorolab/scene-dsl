@@ -332,10 +332,10 @@ def check_model_mappings(model, metamodel):
         for elem_model in get_children_of_type(ElementModel, scene_inst):
             if isinstance(elem_model.parent, ModelledObjectSet) and elem_model.mappings:
                 raise TextXSemanticError(
-                    f"model '{elem_model.name}' of object set "
-                    f"'{elem_model.parent.obj_set.name}' maps "
-                    f"'{elem_model.mappings[0].target.name}': every object of the set shares the "
-                    "model, and one tree, body or sensor cannot be each of them",
+                    f"model '{elem_model.name}' cannot map '{elem_model.mappings[0].target.name}' "
+                    f"because every object of the set shares the model. Remove the mapping from "
+                    f"the model for set '{elem_model.parent.obj_set.name}' or declare it on "
+                    "the model for an individual object.",
                     **get_location(elem_model.mappings[0]),
                 )
             for mapping in elem_model.mappings:

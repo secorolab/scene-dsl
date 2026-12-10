@@ -94,7 +94,16 @@ def load_attr_model_mappings(graph: Graph, model: ModelBase, **kwargs: object) -
 def get_model_mappings(
     model: ModelBase, target_type: URIRef | None = None
 ) -> tuple[ModelMapping, ...]:
-    """The model's loaded mappings, of one target type if given; none if nothing loaded any."""
+    """The mappings `load_attr_model_mappings` read from the graph for the model.
+
+    Parameters:
+        model: the model whose mappings to return
+        target_type: if given, only the mappings whose target has this type,
+            e.g. `URI_GEOM_TYPE_KTREE`
+
+    Returns:
+        The mappings; empty when they were never read for this model, or none has the target type.
+    """
     if not model.has_attr(URI_EXEC_PRED_HAS_MAPPING):
         return ()
     mappings = model.get_attr(URI_EXEC_PRED_HAS_MAPPING)

@@ -44,7 +44,7 @@ def _joint_data(
         }, transform
 
     parent_frame = joint.frame_on(parent)
-    parent_attachment = tree.bodies[parent].pose_of(parent_frame, graph)
+    parent_attachment = tree.bodies[parent].pose_of(parent_frame)
     axis = np.zeros(3)
     axis["xyz".index(joint.axis_on(parent_frame))] = 1.0
     return (
@@ -72,7 +72,7 @@ def _body_frame_segments(
     names: dict[URIRef, str] = {model.root_frame.id: body_name}
     segments = []
     sampled = {}
-    for frame, pose in model.pose_by_frame(graph).items():
+    for frame, pose in model.frame_poses.items():
         if frame == model.root_frame.id:
             continue
         if isinstance(pose, PoseCoordModel):

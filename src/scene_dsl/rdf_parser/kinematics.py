@@ -27,9 +27,9 @@ from rdf_utils.models.geom_coord import (
     PoseCoordModel,
     get_coord_vectorxyz,
     get_orientation_coord_vals,
-    get_pose_coords,
-    get_transform_between_frames,
+    get_pose_coord_vals,
     get_translation_between_points,
+    select_coords,
 )
 from rdf_utils.models.geom_rel import FrameModel, PoseModel, relation_neighbors
 from rdf_utils.models.vocab import (
@@ -206,38 +206,87 @@ class InertiaModel(ModelBase):
         )
 
 
-def sampled_pose_coord_of(frame: URIRef, graph: Graph) -> PoseCoordModel | None:
-    """The coordinate of the pose placing the frame, when its position or orientation is a
-    SampledQuantity left to draw: the frame is placed once it is drawn, not when read."""
-    poses = [
-        PoseModel(pose_id=pose, graph=graph)
-        for _wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
-    ]
-    return next(
-        (
-            coord
-            for _pose, coords in get_pose_coords(graph, poses)
-            for coord in coords
-            if (
-                URI_DISTRIB_TYPE_SAMPLED_QUANTITY in coord.position_coord.types
-                and get_coord_vectorxyz(coord.position_coord, graph) is None
-            )
-            or (
-                URI_DISTRIB_TYPE_SAMPLED_QUANTITY in coord.orientation_coord.types
-                and get_orientation_coord_vals(coord.orientation_coord, graph) is None
-            )
-        ),
-        None,
-    )
+def undrawn_coords(relation: PoseModel, *, graph: Graph, **kwargs: object) -> list[URIRef]:
+    """The pose's coordinates whose position or orientation is a SampledQuantity not drawn yet.
+    A `coord_policy` for rdf-utils `select_coords`."""
+    undrawn = []
+    for coord_id in relation.coordinate_ids:
+        coord = PoseCoordModel(coord_id=coord_id, graph=graph, pose=relation)
+        if (
+            URI_DISTRIB_TYPE_SAMPLED_QUANTITY in coord.position_coord.types
+            and get_coord_vectorxyz(coord.position_coord, graph) is None
+        ) or (
+            URI_DISTRIB_TYPE_SAMPLED_QUANTITY in coord.orientation_coord.types
+            and get_orientation_coord_vals(coord.orientation_coord, graph) is None
+        ):
+            undrawn.append(coord_id)
+    return undrawn
+
+
+def pose_transform(pose: PoseModel, graph: Graph) -> RigidTransform | PoseCoordModel:
+    """The pose as a transform, or its coordinate if that has a sampled value not drawn yet.
+
+    A pose with no sampled value left to draw must have exactly one coordinate.
+    """
+    undrawn = select_coords(pose, graph, undrawn_coords)
+    if undrawn:
+        return PoseCoordModel(coord_id=undrawn[0], graph=graph, pose=pose)
+    coords = select_coords(pose, graph)
+    if len(coords) != 1:
+        raise ConstraintViolation(
+            "kinematics", f"pose '{pose.id}' must have one coordinate, found {len(coords)}"
+        )
+    return get_pose_coord_vals(PoseCoordModel(coord_id=coords[0], graph=graph, pose=pose), graph)
+
+
+def frame_poses_of(
+    body: RigidBodyModel, graph: Graph
+) -> dict[URIRef, RigidTransform | PoseCoordModel]:
+    """The pose of each frame of the body relative to its root frame, walking the poses between
+    its frames from the root; the pose's coordinate for a frame whose sampled pose is not drawn
+    yet."""
+    poses_at: dict[URIRef, list[PoseModel]] = {}
+    for frame in body.frames:
+        for wrt, pose_id in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False):
+            if wrt in body.frames:
+                pose = PoseModel(pose_id=pose_id, graph=graph)
+                poses_at.setdefault(frame, []).append(pose)
+                poses_at.setdefault(wrt, []).append(pose)
+
+    poses: dict[URIRef, RigidTransform | PoseCoordModel] = {
+        body.root_frame.id: RigidTransform.identity()
+    }
+    pending = [body.root_frame.id]
+    while pending:
+        parent = pending.pop()
+        for pose in poses_at.get(parent, []):
+            frame = pose.of_id if pose.wrt_id == parent else pose.wrt_id
+            if frame in poses:
+                continue
+            if isinstance(poses[parent], PoseCoordModel):
+                raise ConstraintViolation(
+                    "kinematics",
+                    f"frame '{frame}' is posed relative to frame '{parent}', whose pose has "
+                    "no value yet. Pose it relative to a frame whose pose is fixed.",
+                )
+            value = pose_transform(pose, graph)
+            if isinstance(value, PoseCoordModel):
+                poses[frame] = value
+            else:
+                poses[frame] = poses[parent] * (value if pose.of_id == frame else value.inv())
+            pending.append(frame)
+    return poses
 
 
 class RigidBodyModel(ModelBase):
-    """A body: the frames it carries, the one it is at, the shapes on them, and what it weighs."""
+    """A rigid body: its frames, its root frame, the shapes attached to its frames, its inertia,
+    and the pose of each frame relative to the root frame."""
 
     frames: set[URIRef]
     root_frame: FrameModel
     shapes: list[ShapeModel]
     inertia: InertiaModel | None
+    frame_poses: dict[URIRef, RigidTransform | PoseCoordModel]
 
     def __init__(self, body_id: URIRef, graph: Graph) -> None:
         super().__init__(node_id=body_id, graph=graph)
@@ -262,37 +311,29 @@ class RigidBodyModel(ModelBase):
         if len(inertia) > 1:
             raise ConstraintViolation("dynamics", f"{self} has {len(inertia)} inertias")
         self.inertia = InertiaModel(inertia.pop(), graph) if inertia else None
+        self.frame_poses = frame_poses_of(self, graph)
 
-    def pose_of(self, frame: URIRef, graph: Graph) -> RigidTransform:
+    def pose_of(self, frame: URIRef) -> RigidTransform:
         """Where one of the body's frames sits on it.
 
         The root frame is where the body is, so it needs no pose. Any other frame is
         somewhere, and a scene that does not say where cannot be placed -- report it,
         rather than assume the two coincide.
         """
-        if frame == self.root_frame.id:
-            return RigidTransform.identity()
-
-        pose = get_transform_between_frames(frame, self.root_frame.id, graph, reverse=True)
+        pose = self.frame_poses.get(frame)
         if pose is None:
             raise ConstraintViolation(
                 "kinematics",
                 f"no pose places frame '{frame}' on body '{self.id}': a frame other than "
                 f"the body's root needs a pose leading to it",
             )
-        return pose
-
-    def pose_by_frame(self, graph: Graph) -> dict[URIRef, RigidTransform | PoseCoordModel]:
-        """Every frame of the body that has a pose, with that pose on the body, or the
-        coordinate of its own pose when sampled."""
-        poses = {self.root_frame.id: RigidTransform.identity()}
-        for frame in self.frames - {self.root_frame.id}:
-            pose = sampled_pose_coord_of(frame, graph) or get_transform_between_frames(
-                frame, self.root_frame.id, graph, reverse=True
+        if isinstance(pose, PoseCoordModel):
+            raise ConstraintViolation(
+                "kinematics",
+                f"frame '{frame}' on body '{self.id}' is placed by the coordinate '{pose.id}', "
+                "which has no value yet",
             )
-            if pose is not None:
-                poses[frame] = pose
-        return poses
+        return pose
 
     def mass_properties(self, graph: Graph, mapped: MappedModel | None) -> MassProperties:
         """What the body weighs, in its own frame.
@@ -303,7 +344,7 @@ class RigidBodyModel(ModelBase):
         stated = self.inertia
         if stated is not None and stated.mass is not None and stated.tensor is not None:
             # The inertia is stated about its frame; a solver wants it about the body's.
-            in_body = self.pose_of(stated.inertial_frame.id, graph)
+            in_body = self.pose_of(stated.inertial_frame.id)
             rotation = in_body.rotation.as_matrix()
             return MassProperties(
                 mass=stated.mass,
@@ -875,9 +916,25 @@ class KinematicTreeModel(ModelBase):
         across = RigidTransform.identity()
         if not isinstance(joint, RevoluteJointModel):
             # A fixed joint holds its frames at the pose between them, coincident only without one.
-            stated = get_transform_between_frames(child_frame, parent_frame, graph, reverse=True)
-            if stated is not None:
-                across = stated
+            poses_of_child = relation_neighbors(
+                child_frame, URI_GEOM_TYPE_POSE, graph, reverse=False
+            )
+            poses_wrt_child = relation_neighbors(
+                child_frame, URI_GEOM_TYPE_POSE, graph, reverse=True
+            )
+            for neighbour, pose_id in poses_of_child + poses_wrt_child:
+                if neighbour != parent_frame:
+                    continue
+                pose = PoseModel(pose_id=pose_id, graph=graph)
+                value = pose_transform(pose, graph)
+                if isinstance(value, PoseCoordModel):
+                    raise ConstraintViolation(
+                        "kinematics",
+                        f"fixed joint '{joint.id}' holds its frames at the pose '{pose.id}', "
+                        "whose sampled value is not drawn yet",
+                    )
+                across = value if pose.of_id == child_frame else value.inv()
+                break
         elif joint.offset is not None:
             offset = get_translation_between_points(
                 FrameModel(child_frame, graph).origin, FrameModel(parent_frame, graph).origin, graph
@@ -888,9 +945,9 @@ class KinematicTreeModel(ModelBase):
                 )
             across = RigidTransform.from_translation(offset)
         return (
-            self.bodies[parent].pose_of(parent_frame, graph)
+            self.bodies[parent].pose_of(parent_frame)
             * across
-            * self.bodies[child].pose_of(child_frame, graph).inv()
+            * self.bodies[child].pose_of(child_frame).inv()
         )
 
     def pose_through_fixed_joints(
@@ -900,7 +957,7 @@ class KinematicTreeModel(ModelBase):
         poses_in_topmost_body = []
         for frame in (of_frame, wrt_frame):
             body = body_of_frame(frame, graph)
-            pose = self.bodies[body].pose_of(frame, graph)
+            pose = self.bodies[body].pose_of(frame)
             while body in self.parent_joint and not isinstance(
                 self.joints[self.parent_joint[body]], RevoluteJointModel
             ):
@@ -962,17 +1019,16 @@ class KinematicGraphModel(ModelBase):
     trees_under_graph: tuple[ComposedTree, ...]
     anchor: FrameModel
     tree_of: dict[URIRef, KinematicTreeModel]
-    placement_graph: Graph
+    graph: Graph
 
     def __init__(
         self,
         kgraph_id: URIRef,
         graph: Graph,
         trees: list[KinematicTreeModel] | None = None,
-        placement_graph: Graph | None = None,
     ) -> None:
         super().__init__(node_id=kgraph_id, graph=graph)
-        self.placement_graph = graph if placement_graph is None else placement_graph
+        self.graph = graph
         if URI_GEOM_TYPE_KGRAPH not in self.types:
             raise TypeError(f"{self} is not a KinematicGraph")
 
@@ -1007,39 +1063,59 @@ class KinematicGraphModel(ModelBase):
 
     def pose_in_anchor(
         self, frame: URIRef, *, roots_being_placed: frozenset[URIRef] = frozenset()
-    ) -> RigidTransform | None:
-        """The frame's pose in the anchor, or None if a moving joint or nothing places it."""
-        graph, anchor = self.placement_graph, self.anchor.id
-        direct = get_transform_between_frames(frame, anchor, graph, reverse=True)
-        if direct is not None:
-            return direct
+    ) -> RigidTransform | PoseCoordModel | None:
+        """The frame's pose in the anchor, or None if a moving joint or nothing places it.
+
+        Walks from the frame to its body's root frame, then across one pose at a time to frames
+        on other bodies. When the pose placing the frame has a sampled value not drawn yet,
+        returns that pose's coordinate.
+        """
+        graph, anchor = self.graph, self.anchor.id
+        if frame == anchor:
+            return RigidTransform.identity()
         if (None, URI_GEOM_PRED_SIMPLICES, frame) not in graph:
             return None
         body = body_of_frame(frame, graph)
         tree = self.tree_of.get(body)
-        if tree is not None and body_of_frame(anchor, graph) in tree.bodies:
+        model = tree.bodies[body] if tree is not None else self.free_bodies.get(body)
+        if model is None:
+            return None
+
+        on_body = model.frame_poses.get(frame)
+        if isinstance(on_body, PoseCoordModel):
+            return on_body
+        if on_body is None:
+            root_frame, in_root = frame, RigidTransform.identity()
+        elif tree is not None and body_of_frame(anchor, graph) in tree.bodies:
             return tree.pose_through_fixed_joints(frame, anchor, graph)
-        if tree is not None:
+        elif tree is not None:
             root_frame = tree.root_frame.id
             in_root = tree.pose_through_fixed_joints(frame, root_frame, graph)
-        elif body in self.free_bodies:
-            root_frame = self.free_bodies[body].root_frame.id
-            in_root = get_transform_between_frames(frame, root_frame, graph, reverse=True)
+            if in_root is None:
+                return None
         else:
+            anchor_on_body = model.frame_poses.get(anchor)
+            if isinstance(anchor_on_body, RigidTransform):
+                return anchor_on_body.inv() * on_body
+            root_frame, in_root = model.root_frame.id, on_body
+        if root_frame in roots_being_placed:
             return None
-        if in_root is None or root_frame in roots_being_placed:
-            return None
-        posed_against = relation_neighbors(
-            root_frame, URI_GEOM_TYPE_POSE, graph, reverse=False
-        ) + relation_neighbors(root_frame, URI_GEOM_TYPE_POSE, graph, reverse=True)
-        for neighbour, _pose in posed_against:
+
+        poses_of_root = relation_neighbors(root_frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
+        poses_wrt_root = relation_neighbors(root_frame, URI_GEOM_TYPE_POSE, graph, reverse=True)
+        for neighbour, pose_id in poses_of_root + poses_wrt_root:
+            pose = PoseModel(pose_id=pose_id, graph=graph)
+            root_is_of = pose.of_id == root_frame
+            value = pose_transform(pose, graph)
+            if isinstance(value, PoseCoordModel):
+                if not root_is_of:
+                    continue
+                return value if frame == root_frame else None
             neighbour_in_anchor = self.pose_in_anchor(
                 neighbour, roots_being_placed=roots_being_placed | {root_frame}
             )
-            if neighbour_in_anchor is not None:
-                root_in_neighbour = get_transform_between_frames(
-                    root_frame, neighbour, graph, reverse=True
-                )
+            if isinstance(neighbour_in_anchor, RigidTransform):
+                root_in_neighbour = value if root_is_of else value.inv()
                 return neighbour_in_anchor * root_in_neighbour * in_root
         return None
 
@@ -1058,12 +1134,11 @@ class KinematicGraphModel(ModelBase):
 def kinematic_graphs(
     graph: Graph,
     trees: list[KinematicTreeModel] | None = None,
-    placement_graph: Graph | None = None,
 ) -> list[KinematicGraphModel]:
     """Every kinematic graph the scene declares, with the trees below each already built."""
     if trees is None:
         trees = kinematic_trees(graph)
     return [
-        KinematicGraphModel(kgraph_id, graph, trees, placement_graph)
+        KinematicGraphModel(kgraph_id, graph, trees)
         for kgraph_id in sorted(uris(graph.subjects(RDF.type, URI_GEOM_TYPE_KGRAPH)), key=str)
     ]

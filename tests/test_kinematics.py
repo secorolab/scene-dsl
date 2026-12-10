@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from rdf_utils.constraints import ConstraintViolation
+from rdf_utils.models.geom_coord import PoseCoordModel
 from rdf_utils.models.vocab import (
     URI_DISTRIB_TYPE_SAMPLED_QUANTITY,
     URI_DYN_PRED_OF_BODY,
@@ -31,9 +32,9 @@ from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.scenex import create_scenex_model_graph
 from scene_dsl.rdf_parser.kinematics import (
     RevoluteJointModel,
+    body_of_frame,
     kinematic_graphs,
     kinematic_trees,
-    sampled_pose_coord_of,
 )
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 
@@ -303,10 +304,10 @@ def test_a_frame_needs_a_pose_to_be_placed_on_its_body(tmp_path):
     base = tree.bodies[_body(tree, "base")]
     [anchor] = [frame for frame in base.frames if _name(frame) == "j1_anchor"]
 
-    assert np.allclose(base.pose_of(anchor, graph).translation, (0.0, 0.0, 0.15))
-    assert base.pose_of(base.root_frame.id, graph).translation.tolist() == [0.0, 0.0, 0.0]
+    assert np.allclose(base.pose_of(anchor).translation, (0.0, 0.0, 0.15))
+    assert base.pose_of(base.root_frame.id).translation.tolist() == [0.0, 0.0, 0.0]
     with pytest.raises(ConstraintViolation, match="no pose places frame"):
-        base.pose_of(URIRef("https://example.test/arm/base/nowhere"), graph)
+        base.pose_of(URIRef("https://example.test/arm/base/nowhere"))
 
 
 MARKER = URIRef("https://example.test/arm/link1/marker")
@@ -640,10 +641,13 @@ def test_a_frame_whose_own_pose_has_a_sampled_part_has_a_sampled_pose(tmp_path):
     coord = f"{MARKER_POSE}-position-coord"
     _drop_values(graph, coord, (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z))
 
-    sampled = sampled_pose_coord_of(MARKER, graph)
+    bodies = {body: model for tree in kinematic_trees(graph) for body, model in tree.bodies.items()}
+    frame_poses = bodies[body_of_frame(MARKER, graph)].frame_poses
+    sampled = frame_poses[MARKER]
+    assert isinstance(sampled, PoseCoordModel)
     assert sampled.relation.wrt_id == URIRef(f"{NS}arm/link1/link1_origin")
     assert sampled.position_coord.id == URIRef(coord)
-    assert sampled_pose_coord_of(URIRef(f"{NS}arm/link1/tcp"), graph) is None
+    assert not isinstance(frame_poses[URIRef(f"{NS}arm/link1/tcp")], PoseCoordModel)
 
 
 def test_a_mount_is_the_fixed_joint_a_body_hangs_by(tmp_path):

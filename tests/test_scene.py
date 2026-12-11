@@ -50,15 +50,18 @@ def test_scene_parses_and_generates_rdf():
 def test_scene_parser_collects_agent_uris():
     model = scene_metamodel().model_from_str(
         'ns n="https://example.test/" agn set (ns=n) agents { agent robot } '
-        "scene (ns=n) s { agn set <agents> }"
+        "obj set (ns=n) objects { object box } "
+        "scene (ns=n) s { agn set <agents> obj set <objects> }"
     )
     scene = model.scene_models[0]
     graph = create_scene_model_graph(model)
-    assert SceneModel(graph, scene.uri).agents == {scene.agn_sets[0].agents[0].uri}
+    whole_scene = SceneModel(graph, scene.uri)
+    assert whole_scene.agents == {scene.agn_sets[0].agents[0].uri}
+    assert whole_scene.objects == {scene.obj_sets[0].objects[0].uri}
     assert SceneModel(graph, scene.uri, component_ids=set()).agents == set()
-    assert SceneModel(graph, scene.uri, component_ids={scene.scene_agn_uri}).agents == {
-        scene.agn_sets[0].agents[0].uri
-    }
+    selected = SceneModel(graph, scene.uri, component_ids={scene.scene_agn_uri})
+    assert selected.agents == whole_scene.agents
+    assert not selected.objects
     graph.add((URIRef("urn:other-scene"), RDF.type, URI_BDD_TYPE_SCENE))
     with pytest.raises(ValueError, match="does not belong"):
         SceneModel(graph, URIRef("urn:other-scene"), component_ids={scene.scene_agn_uri})

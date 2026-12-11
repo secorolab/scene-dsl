@@ -69,9 +69,11 @@ class WorkspaceModel(ModelBase):
 
 
 class SceneModel(ModelBase):
-    """RDF view of the objects, workspaces, and agents in a scene."""
+    """RDF scene view; component_ids=None loads all components of the scene."""
 
-    def __init__(self, graph: Graph, scene_id: URIRef) -> None:
+    def __init__(
+        self, graph: Graph, scene_id: URIRef, component_ids: set[URIRef] | None = None
+    ) -> None:
         super().__init__(graph=graph, node_id=scene_id)
         self.objects: set[URIRef] = set()
         self.workspaces: dict[URIRef, WorkspaceModel] = {}
@@ -84,21 +86,33 @@ class SceneModel(ModelBase):
             URI_BDD_TYPE_SCENE_WS: URI_ENV_PRED_HAS_WS,
             URI_BDD_TYPE_SCENE_AGN: URI_AGN_PRED_HAS_AGN,
         }
-        for component_id in graph.subjects(URI_BDD_PRED_OF_SCENE, scene_id, unique=True):
-            if not isinstance(component_id, URIRef):
-                raise TypeError(f"scene '{scene_id}' has a non-URI component: {component_id}")
-            component_types = get_node_types(graph=graph, node_id=component_id)
+        if component_ids is None:
+            components = graph.subjects(URI_BDD_PRED_OF_SCENE, scene_id, unique=True)
+            explicit_comps = False
+        else:
+            explicit_comps = True
+            components = component_ids
+
+        for comp_id in components:
+            if not isinstance(comp_id, URIRef):
+                raise TypeError(f"scene '{scene_id}' has a non-URI component: {comp_id}")
+            if explicit_comps and (comp_id, URI_BDD_PRED_OF_SCENE, scene_id) not in graph:
+                raise ValueError(f"component '{comp_id}' does not belong to scene '{scene_id}'")
+            component_types = get_node_types(graph=graph, node_id=comp_id)
             matched = component_types & categories.keys()
             if len(matched) > 1:
-                raise ValueError(f"scene component '{component_id}' has multiple categories")
+                raise ValueError(f"scene component '{comp_id}' has multiple categories")
             if not matched:
+                # skip non matching nodes, e.g., SceneInstance, unless explicitly listed
+                if explicit_comps:
+                    raise ValueError(f"selected scene component '{comp_id}' has no category")
                 continue
 
             predicate = categories[matched.pop()]
-            for element_id in graph.objects(component_id, predicate):
+            for element_id in graph.objects(comp_id, predicate):
                 if not isinstance(element_id, URIRef):
                     raise TypeError(
-                        f"scene component '{component_id}' has a non-URI element: {element_id}"
+                        f"scene component '{comp_id}' has a non-URI element: {element_id}"
                     )
 
                 if predicate == URI_ENV_PRED_HAS_OBJ:

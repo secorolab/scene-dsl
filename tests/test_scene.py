@@ -53,9 +53,22 @@ def test_scene_parser_collects_agent_uris():
         "scene (ns=n) s { agn set <agents> }"
     )
     scene = model.scene_models[0]
-    parsed = SceneModel(create_scene_model_graph(model), scene.uri)
-
-    assert parsed.agents == {scene.agn_sets[0].agents[0].uri}
+    graph = create_scene_model_graph(model)
+    assert SceneModel(graph, scene.uri).agents == {scene.agn_sets[0].agents[0].uri}
+    assert SceneModel(graph, scene.uri, component_ids=set()).agents == set()
+    assert SceneModel(graph, scene.uri, component_ids={scene.scene_agn_uri}).agents == {
+        scene.agn_sets[0].agents[0].uri
+    }
+    graph.add((URIRef("urn:other-scene"), RDF.type, URI_BDD_TYPE_SCENE))
+    with pytest.raises(ValueError, match="does not belong"):
+        SceneModel(graph, URIRef("urn:other-scene"), component_ids={scene.scene_agn_uri})
+    with pytest.raises(ValueError, match="does not belong"):
+        SceneModel(graph, scene.uri, component_ids={URIRef("urn:missing-component")})
+    with pytest.raises(TypeError, match="non-URI component"):
+        SceneModel(graph, scene.uri, component_ids={Literal("invalid")})
+    graph.set((scene.scene_agn_uri, RDF.type, URI_BDD_TYPE_SCENE))
+    with pytest.raises(ValueError, match="has no category"):
+        SceneModel(graph, scene.uri, component_ids={scene.scene_agn_uri})
 
 
 def test_scene_parser_resolves_nested_workspace_compositions():

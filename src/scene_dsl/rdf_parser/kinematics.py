@@ -242,9 +242,9 @@ def pose_transform(pose: PoseModel, graph: Graph) -> RigidTransform | PoseCoordM
 def frame_poses_of(
     body: RigidBodyModel, graph: Graph
 ) -> dict[URIRef, RigidTransform | PoseCoordModel]:
-    """The pose of each frame of the body relative to its root frame, walking the poses between
-    its frames from the root; the pose's coordinate for a frame whose sampled pose is not drawn
-    yet."""
+    """The pose of each frame of the body relative to its root frame, composed pose by pose from
+    the root. A frame whose pose has a sampled value not drawn yet maps to that pose's
+    coordinate."""
     poses_at: dict[URIRef, list[PoseModel]] = {}
     for frame in body.frames:
         for wrt, pose_id in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False):
@@ -266,8 +266,9 @@ def frame_poses_of(
             if isinstance(poses[parent], PoseCoordModel):
                 raise ConstraintViolation(
                     "kinematics",
-                    f"frame '{frame}' is posed relative to frame '{parent}', whose pose has "
-                    "no value yet. Pose it relative to a frame whose pose is fixed.",
+                    f"frame '{frame}' is placed relative to frame '{parent}', whose sampled "
+                    "pose is not drawn yet. Place it relative to the root frame or a frame "
+                    "with no sampled pose.",
                 )
             value = pose_transform(pose, graph)
             if isinstance(value, PoseCoordModel):

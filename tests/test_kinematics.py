@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: MPL-2.0
 """The kinematics read back out of the graph a scene model emits."""
 
-import json
 from pathlib import Path
 
 import numpy as np
 import pytest
-from jinja2 import Environment, FileSystemLoader
 from rdf_utils.constraints import ConstraintViolation
+from rdf_utils.models.geom_coord import PoseCoordModel
 from rdf_utils.models.vocab import (
+    URI_DISTRIB_TYPE_SAMPLED_QUANTITY,
     URI_DYN_PRED_OF_BODY,
     URI_GEOM_PRED_ALPHA,
     URI_GEOM_PRED_BETA,
@@ -16,20 +16,27 @@ from rdf_utils.models.vocab import (
     URI_GEOM_PRED_X,
     URI_GEOM_PRED_Y,
     URI_GEOM_PRED_Z,
+    URI_KC_EXT_PRED_OF_JOINT,
+    URI_KC_EXT_TYPE_JOINT_LIMIT,
     URI_KC_PRED_BETWEEN_ATTACHMENTS,
     URI_KC_PRED_JOINTS,
+    URI_KC_STAT_JNT_POSITION,
     URI_KC_TYPE_JOINT,
 )
 from rdflib import RDF, URIRef
+from scipy.spatial.transform import Rotation
 
+from scene_dsl.gens import kdl_header
 from scene_dsl.kdl_tree import build_kdl_trees
 from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.scenex import create_scenex_model_graph
 from scene_dsl.rdf_parser.kinematics import (
     RevoluteJointModel,
+    body_of_frame,
     kinematic_graphs,
     kinematic_trees,
 )
+from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 
 from .test_common import write_example_scene
 
@@ -233,10 +240,22 @@ def test_a_revolute_joint_states_the_axis_its_attachments_share(tmp_path):
     assert joint.axes[joint.frame_on(_body(tree, "base"))] == "z"
 
 
+def test_a_revolute_joint_is_continuous_until_a_position_limit_bounds_it(tmp_path):
+    [tree], graph = _parse(tmp_path)
+    j1 = next(uri for uri in tree.joints if _name(uri) == "j1")
+    assert tree.joints[j1].continuous
+
+    limit = URIRef(f"{j1}-limit-position")
+    graph.add((limit, RDF.type, URI_KC_EXT_TYPE_JOINT_LIMIT))
+    graph.add((limit, RDF.type, URI_KC_STAT_JNT_POSITION))
+    graph.add((limit, URI_KC_EXT_PRED_OF_JOINT, j1))
+    assert not RevoluteJointModel(j1, graph).continuous
+
+
 def test_a_body_uses_the_inertia_the_scene_states(tmp_path):
     """Stated about the body's own frame here, so it is taken as it stands."""
     [tree], graph = _parse(tmp_path)
-    mass = tree.mass_properties(_body(tree, "tool_base"), graph)
+    mass = tree.bodies[_body(tree, "tool_base")].mass_properties(graph, None)
 
     assert mass.mass == pytest.approx(0.5)
     assert np.allclose(mass.tensor, np.diag((0.002, 0.003, 0.004)))
@@ -247,7 +266,9 @@ def test_a_body_uses_the_inertia_the_scene_states(tmp_path):
 def test_inertia_absent_from_the_scene_is_read_from_the_mapped_file(tmp_path, kind, model):
     """MJCF angles are degrees unless its compiler says otherwise; URDF rpy is always radians."""
     [tree], graph = _parse(tmp_path, kind=kind, model=model)
-    mass = tree.mass_properties(_body(tree, "link1"), graph)
+    link1 = _body(tree, "link1")
+    mapped = SceneInstanceModel(URIRef(f"{NS}sx"), graph).mapped_model(link1, tree)
+    mass = tree.bodies[link1].mass_properties(graph, mapped)
 
     assert mass.mass == pytest.approx(0.75)
     assert np.allclose(mass.com, (0.0, 0.0, 0.2))
@@ -258,9 +279,11 @@ def test_inertia_absent_from_the_scene_is_read_from_the_mapped_file(tmp_path, ki
 def test_a_mapped_file_that_cannot_answer_is_an_error(tmp_path):
     """The arm maps into the file, which describes no body of that name."""
     [tree], graph = _parse(tmp_path)
+    base = _body(tree, "base")
+    mapped = SceneInstanceModel(URIRef(f"{NS}sx"), graph).mapped_model(base, tree)
 
     with pytest.raises(ConstraintViolation, match="no body named 'base'"):
-        tree.mass_properties(_body(tree, "base"), graph)
+        tree.bodies[base].mass_properties(graph, mapped)
 
 
 def test_a_body_nothing_states_an_inertia_for_is_an_error(tmp_path):
@@ -269,21 +292,22 @@ def test_a_body_nothing_states_an_inertia_for_is_an_error(tmp_path):
     tip = URIRef("https://example.test/tool/tool_tip")
     graph.remove((None, URI_DYN_PRED_OF_BODY, tip))
     [tree] = kinematic_trees(graph)
+    mapped = SceneInstanceModel(URIRef(f"{NS}sx"), graph).mapped_model(tip, tree)
 
     with pytest.raises(ConstraintViolation, match="nothing states the inertia"):
-        tree.mass_properties(tip, graph)
+        tree.bodies[tip].mass_properties(graph, mapped)
 
 
 def test_a_frame_needs_a_pose_to_be_placed_on_its_body(tmp_path):
     """A frame that is not the body's root is somewhere, and the scene has to say where."""
-    [tree], graph = _parse(tmp_path)
+    [tree], _ = _parse(tmp_path)
     base = tree.bodies[_body(tree, "base")]
     [anchor] = [frame for frame in base.frames if _name(frame) == "j1_anchor"]
 
-    assert np.allclose(base.pose_of(anchor, graph).translation, (0.0, 0.0, 0.15))
-    assert base.pose_of(base.root_frame.id, graph).translation.tolist() == [0.0, 0.0, 0.0]
+    assert np.allclose(base.pose_of(anchor).translation, (0.0, 0.0, 0.15))
+    assert base.pose_of(base.root_frame.id).translation.tolist() == [0.0, 0.0, 0.0]
     with pytest.raises(ConstraintViolation, match="no pose places frame"):
-        base.pose_of(URIRef("https://example.test/arm/base/nowhere"), graph)
+        base.pose_of(URIRef("https://example.test/arm/base/nowhere"))
 
 
 MARKER = URIRef("https://example.test/arm/link1/marker")
@@ -291,9 +315,11 @@ MARKER_POSE = "https://example.test/arm/link1/marker/marker_in_link1"
 
 
 def _drop_values(graph, coord: str, predicates) -> None:
-    """Leave the coordinate and its frames in place, and take the numbers off it."""
+    """Take the numbers off the coordinate and leave it to be sampled at start, as a scene states
+    a coordinate it gives a distribution."""
     for predicate in predicates:
         graph.remove((URIRef(coord), predicate, None))
+    graph.add((URIRef(coord), RDF.type, URI_DISTRIB_TYPE_SAMPLED_QUANTITY))
 
 
 def test_a_frame_with_no_position_is_reported_unplaced_rather_than_built(tmp_path):
@@ -303,7 +329,9 @@ def test_a_frame_with_no_position_is_reported_unplaced_rather_than_built(tmp_pat
         graph, f"{MARKER_POSE}-position-coord", (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z)
     )
 
-    [tree] = build_kdl_trees(graph)
+    [tree] = build_kdl_trees(
+        graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
+    )
 
     assert "arm/link1/marker" not in {segment["name"] for segment in tree["segments"]}
     [unplaced] = tree["unplaced_frames"]
@@ -311,10 +339,8 @@ def test_a_frame_with_no_position_is_reported_unplaced_rather_than_built(tmp_pat
     assert unplaced["parent"] == "arm/link1"
     assert unplaced["body"] == "arm/link1"
     assert unplaced["iri"] == str(MARKER)
-    assert unplaced["position_coord_iri"] == f"{MARKER_POSE}-position-coord"
-    assert unplaced["rotation_xyzw"] == pytest.approx([0.0, 0.0, 0.0, 1.0], abs=1e-9)
-    # The tree is still the plain data every reader of it expects.
-    assert json.loads(json.dumps(tree)) == tree
+    assert unplaced["position_coord"] == URIRef(f"{MARKER_POSE}-position-coord")
+    assert unplaced["rotation"].as_quat() == pytest.approx([0.0, 0.0, 0.0, 1.0], abs=1e-9)
 
 
 def test_a_frame_with_neither_position_nor_orientation_is_an_error(tmp_path):
@@ -329,20 +355,23 @@ def test_a_frame_with_neither_position_nor_orientation_is_an_error(tmp_path):
         (URI_GEOM_PRED_ALPHA, URI_GEOM_PRED_BETA, URI_GEOM_PRED_GAMMA),
     )
 
-    with pytest.raises(ConstraintViolation, match="nothing says where it is"):
-        build_kdl_trees(graph)
+    with pytest.raises(ConstraintViolation, match="leaves its orientation to be sampled"):
+        build_kdl_trees(
+            graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
+        )
 
 
-def test_kdl_ir_is_json_and_holds_every_placed_frame(tmp_path):
+def test_kdl_ir_holds_every_placed_frame(tmp_path):
     """Every frame the scene places on a body is a segment, so KDL can reach it by name.
 
     A frame no chain runs to -- the joint anchor here -- is a fixed leaf of the body that
     carries it, which is what lets a solver ask for its pose at all.
     """
     graph = _graph(tmp_path)
-    trees = build_kdl_trees(graph)
+    trees = build_kdl_trees(
+        graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
+    )
 
-    assert json.loads(json.dumps(trees)) == trees
     [tree] = trees
     assert tree["root"] == "arm/base"
     assert tree["cpp_name"] == "arm_tool"
@@ -355,34 +384,29 @@ def test_kdl_ir_is_json_and_holds_every_placed_frame(tmp_path):
         "tool/tool_tip",
     }
     link1 = next(segment for segment in tree["segments"] if segment["name"] == "arm/link1")
-    assert link1["transform"]["translation"] == pytest.approx((0.0, 0.0, 0.15))
+    assert link1["transform"].translation == pytest.approx((0.0, 0.0, 0.15))
     anchor = next(s for s in tree["segments"] if s["name"] == "arm/base/j1_anchor")
-    assert anchor["transform"]["translation"] == pytest.approx((0.0, 0.0, 0.15))
-    assert anchor["transform"]["rotation"] == pytest.approx((1.0, 0.0, 0.0, 0.0), abs=1e-9)
+    assert anchor["transform"].translation == pytest.approx((0.0, 0.0, 0.15))
+    assert anchor["transform"].rotation.as_quat() == pytest.approx((1.0, 0.0, 0.0, 0.0), abs=1e-9)
     assert anchor["joint"] is None and anchor["inertia"] is None
+    j1 = {
+        "name": "arm/j1",
+        "iri": "https://example.test/arm/j1",
+        "local_name": "j1",
+        "segment": "arm/link1",
+    }
     assert {
         chain["name"]: (chain["root"], chain["tip"], chain["joints"]) for chain in tree["chains"]
     } == {
-        "arm/chain": (
-            "arm/base",
-            "arm/link1/tcp",
-            [{"name": "arm/j1", "local_name": "j1"}],
-        ),
-        "arm_tool/chain": (
-            "arm/base",
-            "tool/tool_tip",
-            [{"name": "arm/j1", "local_name": "j1"}],
-        ),
+        "arm/chain": ("arm/base", "arm/link1/tcp", [j1]),
+        "arm_tool/chain": ("arm/base", "tool/tool_tip", [j1]),
     }
     assert {chain["name"]: chain["cpp_name"] for chain in tree["chains"]} == {
         "arm/chain": "arm_chain",
         "arm_tool/chain": "arm_tool_chain",
     }
 
-    template = Environment(
-        loader=FileSystemLoader(Path(__file__).parents[1] / "src" / "scene_dsl" / "templates")
-    ).get_template("kdl.hpp.jinja2")
-    header = template.render(data={"name": "scene", "source": "scene.scenex", "trees": trees})
+    header = kdl_header(graph, "scene", "scene.scenex")
     assert 'KDL::Segment("arm/link1/tcp"' in header
     assert 'tree.getChain("arm/base", "arm/link1/tcp", *chain)' in header
 
@@ -433,7 +457,7 @@ scene inst (ns=n) sx {
 
     # A body nothing joins is placed, not articulated, so no component is named for it.
     assert [_name(body) for body in kgraph.free_bodies] == ["placed"]
-    assert kgraph.nested_trees == {kgraph.id: ()}
+    assert kgraph.trees_under_graph == ()
 
 
 def test_the_generated_header_compiles(tmp_path):
@@ -453,21 +477,8 @@ def test_the_generated_header_compiles(tmp_path):
     if compiler is None or kdl is None or eigen is None:
         pytest.skip("needs a C++ compiler, the KDL headers and Eigen")
 
-    graph = _graph(tmp_path)
-    env = Environment(
-        loader=FileSystemLoader(Path(__file__).parents[1] / "src" / "scene_dsl" / "templates"),
-        keep_trailing_newline=True,
-    )
     header = tmp_path / "scene.kdl.hpp"
-    header.write_text(
-        env.get_template("kdl.hpp.jinja2").render(
-            data={
-                "name": "scene",
-                "source": "sx.scenex",
-                "trees": build_kdl_trees(graph),
-            }
-        )
-    )
+    header.write_text(kdl_header(_graph(tmp_path), "scene", "sx.scenex"))
     # Every function is inline, so a translation unit including it twice must still link.
     main = tmp_path / "main.cpp"
     main.write_text(
@@ -518,12 +529,15 @@ def test_a_chain_places_every_frame_it_reaches(tmp_path):
     Every placed frame is a segment of the tree; this table is the chain's own numbering of
     the ones it reaches, since a solver taking segment indices cannot take a name.
     """
-    trees = build_kdl_trees(_graph(tmp_path))
+    graph = _graph(tmp_path)
+    trees = build_kdl_trees(
+        graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
+    )
     chain = next(c for c in trees[0]["chains"] if c["name"] == "arm/chain")
 
     anchor = "https://example.test/arm/base/j1_anchor"
     assert chain["frames"][anchor]["index"] == 0
-    assert chain["frames"][anchor]["offset"]["translation"] == pytest.approx((0.0, 0.0, 0.15))
+    assert chain["frames"][anchor]["offset"].translation == pytest.approx((0.0, 0.0, 0.15))
     # The body's own root frame is where the segment already is.
     assert chain["frames"]["https://example.test/arm/base/base_origin"]["offset"] is None
     assert chain["bodies"]["https://example.test/arm/base"] == 0
@@ -533,7 +547,10 @@ def test_a_chain_places_every_frame_it_reaches(tmp_path):
 def test_a_frames_offset_is_the_leaf_the_tree_holds_for_it(tmp_path):
     """One representation: the chain's offset for a frame is the transform of that
     frame's own segment, not a second reading of the graph."""
-    [tree] = build_kdl_trees(_graph(tmp_path))
+    graph = _graph(tmp_path)
+    [tree] = build_kdl_trees(
+        graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
+    )
     transforms = {segment["name"]: segment["transform"] for segment in tree["segments"]}
     chain = next(c for c in tree["chains"] if c["name"] == "arm_tool/chain")
 
@@ -552,3 +569,98 @@ def _chain_segment_names(tree, chain) -> list:
         walked.append(current)
         current = parent[current]
     return walked
+
+
+NS = "https://example.test/"
+
+
+def test_a_tree_holds_what_it_and_the_trees_it_composes_describe(tmp_path):
+    """Membership follows the nesting the walk found, the composing tree holding the others."""
+    [tree], _ = _parse(tmp_path)
+    arm, tool, arm_tool = (URIRef(f"{NS}{name}") for name in ("arm", "tool", "arm_tool"))
+    link1, tool_tip = _body(tree, "link1"), _body(tree, "tool_tip")
+    tool_on_arm = URIRef(f"{NS}arm_tool/tool_on_arm")
+
+    assert tree.holds(arm, link1) and tree.holds(arm_tool, link1)
+    assert not tree.holds(tool, link1)
+    assert tree.holds(tool, tool_tip) and not tree.holds(arm, tool_tip)
+    # the joint joining two trees is declared by the one composing them, and held by no other
+    assert tree.holds(arm_tool, tool_on_arm) and not tree.holds(tool, tool_on_arm)
+    assert tree.holds(arm_tool, tool) and tree.holds(tool, tool) and not tree.holds(tool, arm_tool)
+
+
+def test_a_frame_is_placed_through_fixed_joints_but_not_a_moving_one(tmp_path):
+    [tree], graph = _parse(tmp_path)
+    tool_tip = URIRef(f"{NS}tool/tool_tip/tool_tip_origin")
+
+    pose = tree.pose_through_fixed_joints(tool_tip, URIRef(f"{NS}arm/link1/link1_origin"), graph)
+    assert np.allclose(pose.translation, (0.0, 0.0, 0.45))
+    base_origin = URIRef(f"{NS}arm/base/base_origin")
+    assert tree.pose_through_fixed_joints(tool_tip, base_origin, graph) is None
+    # the anchor is on the base, across the arm's revolute joint
+    [kgraph] = kinematic_graphs(graph, [tree])
+    assert kgraph.pose_in_anchor(tool_tip) is None
+
+
+def test_a_pose_in_the_anchor_composes_poses_keeps_their_rotation_and_reads_in_metres(tmp_path):
+    """A wrong frame, unit or rotation convention gives wrong numbers without breaking a build."""
+    write_example_scene(tmp_path)
+    (tmp_path / "p.scenex").write_text(
+        """import "example.scene"
+
+ns n = "https://example.test/"
+
+scene inst (ns=n) sx {
+    scene: <s>
+    kgraph (ns=n) g { anchor: <ground.ground_origin>
+        body ground { frame ground_origin { } }
+        body world { frame world_origin {
+            pose world_in_ground { wrt: <ground.ground_origin> xyz: (0, 0, 72) cm
+                orientation: euler { angles: (0, 0, 0) unit: rad } }
+        } }
+        body object { frame object_origin {
+            pose object_in_world { wrt: <world.world_origin> xyz: (-90, 180, 5) cm
+                orientation: euler { axes: xyz extrinsic angles: (0.3, -0.2, 0.75) unit: rad } }
+        } }
+    }
+}
+"""
+    )
+    graph = create_scenex_model_graph(scenex_metamodel().model_from_file(tmp_path / "p.scenex"))
+    [kgraph] = kinematic_graphs(graph)
+
+    pose = kgraph.pose_in_anchor(URIRef(f"{NS}g/object/object_origin"))
+    assert np.allclose(pose.translation, (-0.9, 1.8, 0.77))
+    assert np.allclose(
+        pose.rotation.as_quat(), Rotation.from_euler("xyz", (0.3, -0.2, 0.75)).as_quat()
+    )
+
+
+def test_a_frame_whose_own_pose_has_a_sampled_part_has_a_sampled_pose(tmp_path):
+    graph = _graph(tmp_path)
+    coord = f"{MARKER_POSE}-position-coord"
+    _drop_values(graph, coord, (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z))
+
+    bodies = {body: model for tree in kinematic_trees(graph) for body, model in tree.bodies.items()}
+    frame_poses = bodies[body_of_frame(MARKER, graph)].frame_poses
+    sampled = frame_poses[MARKER]
+    assert isinstance(sampled, PoseCoordModel)
+    assert sampled.relation.wrt_id == URIRef(f"{NS}arm/link1/link1_origin")
+    assert sampled.position_coord.id == URIRef(coord)
+    assert not isinstance(frame_poses[URIRef(f"{NS}arm/link1/tcp")], PoseCoordModel)
+
+
+def test_a_mount_is_the_fixed_joint_a_body_hangs_by(tmp_path):
+    graph = _graph(tmp_path)
+    [kgraph] = kinematic_graphs(graph)
+    [tree] = kgraph.trees
+
+    mount = kgraph.mount(_body(tree, "tool_base"))
+    assert mount.parent_body == _body(tree, "link1")
+    assert (_name(mount.frame_on_parent_body), _name(mount.frame_on_mounted_body)) == (
+        "tcp",
+        "tool_origin",
+    )
+    # hung by a moving joint, or by none
+    assert kgraph.mount(_body(tree, "link1")) is None
+    assert kgraph.mount(_body(tree, "base")) is None

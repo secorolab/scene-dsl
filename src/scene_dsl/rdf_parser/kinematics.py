@@ -169,11 +169,13 @@ def resolve_pose(
     relations: set[URIRef],
     pose_coords: dict[URIRef, PoseCoordModel],
     sampled_coords: dict[URIRef, bool],
+    coincident: dict[URIRef, URIRef] | None = None,
 ) -> RigidTransform | list[PoseCoordModel] | None:
     """Resolve the pose between two frames using the permitted pose relations.
 
     Reuse indexed coordinate models and sampling statuses. Read coordinate
     models and sampling statuses from the graph only if they are not indexed.
+    The path passes between coincident frames without a pose relation.
 
     Returns:
         The composed rigid transformation, a list of unsampled pose
@@ -184,7 +186,13 @@ def resolve_pose(
             one selected coordinate.
     """
     path = find_relation_path(
-        of_frame, wrt_frame, URI_GEOM_TYPE_POSE, graph, reverse=True, relations=relations
+        of_frame,
+        wrt_frame,
+        URI_GEOM_TYPE_POSE,
+        graph,
+        reverse=True,
+        relations=relations,
+        coincident=coincident,
     )
     if path is None:
         return None
@@ -201,7 +209,7 @@ def resolve_pose(
         if coord.id not in sampled_coords:
             sampled_coords[coord.id] = is_sampled(coord, graph)
     unsampled = [coord for coord in coords if not sampled_coords[coord.id]]
-    return unsampled or compose_pose_coords(of_frame, coords, graph)
+    return unsampled or compose_pose_coords(of_frame, coords, graph, coincident=coincident)
 
 
 @dataclass
@@ -561,11 +569,6 @@ class _KinematicIndex:
             for chain_id in sorted(uris(graph.subjects(RDF.type, URI_KC_TYPE_SERIAL)), key=str)
         ]
 
-        self.joint_poses = {
-            pose: not isinstance(joint, RevoluteJointModel)
-            for joint in self.joints.values()
-            for pose in joint.poses
-        }
         self.pose_coords, self.sampled_coords = index_pose_coords(
             uris(graph.subjects(RDF.type, URI_GEOM_TYPE_POSE)), graph
         )
@@ -893,7 +896,12 @@ def _declaring_trees(
 
 
 class KinematicTreeModel(ModelBase):
-    """One directed kinematic component, including all composed trees."""
+    """One directed kinematic component, including all composed trees.
+
+    rigid_root maps each body to the topmost body it hangs from by fixed joints alone: two bodies
+    with the same one are rigidly connected. coincident maps the attachment frames of the fixed
+    joints that state no pose to one representative frame.
+    """
 
     root_frame: FrameModel
     root: URIRef
@@ -908,8 +916,9 @@ class KinematicTreeModel(ModelBase):
     chains: tuple[KinematicChainModel, ...]
     chain_paths: dict[URIRef, tuple[URIRef, ...]]
     composed_trees: dict[URIRef, ComposedTree]
+    rigid_root: dict[URIRef, URIRef]
+    coincident: dict[URIRef, URIRef]
     pose_coords: dict[URIRef, PoseCoordModel]
-    joint_poses: dict[URIRef, bool]
     sampled_coords: dict[URIRef, bool]
 
     def __init__(
@@ -924,7 +933,6 @@ class KinematicTreeModel(ModelBase):
             raise TypeError(f"{self} is not a KinematicTree")
 
         self.pose_coords = index.pose_coords
-        self.joint_poses = index.joint_poses
         self.sampled_coords = index.sampled_coords
 
         self.root = component.root_body
@@ -941,6 +949,20 @@ class KinematicTreeModel(ModelBase):
         self.chain_paths = dict(component.chain_paths)
         self.composed_trees = _composed_trees(component, index)
         self.declaring_tree = _declaring_trees(component, self.composed_trees, default=self.id)
+
+        self.rigid_root = {}
+        self.coincident = {}
+        for body in self.topological_order:
+            joint = self.joints.get(self.parent_joint.get(body))
+            if joint is None or isinstance(joint, RevoluteJointModel):
+                self.rigid_root[body] = body
+                continue
+            parent = self.parent[body]
+            self.rigid_root[body] = self.rigid_root[parent]
+            if not joint.poses:
+                parent_frame = joint.frame_on(parent)
+                representative = self.coincident.get(parent_frame, parent_frame)
+                self.coincident[joint.frame_on(body)] = representative
 
     def path(self, chain: KinematicChainModel) -> tuple[URIRef, ...]:
         """The joints of a chain, root outwards, as the walk out of this root ordered them."""
@@ -987,75 +1009,48 @@ class KinematicTreeModel(ModelBase):
                 )
             across = RigidTransform.from_translation(offset)
         parent_body, child_body = self.bodies[parent], self.bodies[child]
+        on_child = child_body.resolve_pose_of(child_body.root_frame.id, child_frame, graph)
         on_parent = parent_body.resolve_pose_of(parent_frame, parent_body.root_frame.id, graph)
-        on_child = child_body.resolve_pose_of(child_frame, child_body.root_frame.id, graph)
-        unsampled = on_child[::-1] if isinstance(on_child, list) else []
-        for pose in (across, on_parent):
-            if isinstance(pose, list):
-                unsampled.extend(pose)
-        return unsampled or on_parent * across * on_child.inv()
+        steps = (on_child, across, on_parent)
+        unsampled = [coord for step in steps if isinstance(step, list) for coord in step]
+        return unsampled or on_parent * across * on_child
 
     def pose_through_fixed_joints(
         self, of_frame: URIRef, wrt_frame: URIRef, graph: Graph
     ) -> RigidTransform | list[PoseCoordModel] | None:
-        """Resolve the pose between two frames connected through fixed joints.
+        """The pose between two frames of the tree, or None if a moving joint is between them.
 
-        Find the nearest common ancestor body reachable from both frames
-        through fixed joints. Compose transformations directly between joint
-        attachment frames without traversing joints above the common ancestor.
+        Uses the poses within bodies and across fixed joints, and no other pose between bodies.
 
         Returns:
             The rigid transformation, a list of unsampled pose coordinates
-            in path order, or None if the frames are not connected through
-            fixed joints.
-        """
-        if of_frame == wrt_frame:
-            return RigidTransform.identity()
-        fixed_ancestors = []
-        for frame in (of_frame, wrt_frame):
-            body = body_of_frame(frame, graph)
-            bodies = [body]
-            while body in self.parent_joint and not isinstance(
-                self.joints[self.parent_joint[body]], RevoluteJointModel
-            ):
-                body = self.parent[body]
-                bodies.append(body)
-            fixed_ancestors.append(bodies)
-        of_bodies, wrt_bodies = fixed_ancestors
-        common = next((body for body in of_bodies if body in wrt_bodies), None)
-        if common is None:
-            return None
+            in path order, or None if a moving joint is between the frames.
 
-        poses_on_common = []
-        for frame, bodies in ((of_frame, of_bodies), (wrt_frame, wrt_bodies)):
-            pose, unsampled = RigidTransform.identity(), []
-            for body in bodies[: bodies.index(common)]:
-                joint = self.joints[self.parent_joint[body]]
-                child_frame, parent_frame = joint.frame_on(body), joint.frame_on(self.parent[body])
-                on_body = self.bodies[body].resolve_pose_of(frame, child_frame, graph)
-                # Assume coincident attachment frames if no direct pose is specified.
-                across = resolve_pose(
-                    child_frame,
-                    parent_frame,
-                    graph,
-                    joint.poses,
-                    self.pose_coords,
-                    self.sampled_coords,
-                )
-                for step in (on_body, across):
-                    if isinstance(step, list):
-                        unsampled.extend(step)
-                    elif step is not None:
-                        pose = step * pose
-                frame = parent_frame
-            poses_on_common.append((frame, pose, unsampled))
-        (of_attachment, of_pose, of_unsampled), (wrt_attachment, wrt_pose, wrt_unsampled) = (
-            poses_on_common
+        Raises:
+            ConstraintViolation: if the bodies are rigidly connected but no
+                pose path leads from one frame to the other.
+        """
+        of_body, wrt_body = body_of_frame(of_frame, graph), body_of_frame(wrt_frame, graph)
+        if self.rigid_root[of_body] != self.rigid_root[wrt_body]:
+            return None
+        relations = {pose for body in self.bodies.values() for pose in body.poses}
+        for joint in self.joints.values():
+            if not isinstance(joint, RevoluteJointModel):
+                relations |= joint.poses
+        pose = resolve_pose(
+            of_frame,
+            wrt_frame,
+            graph,
+            relations,
+            self.pose_coords,
+            self.sampled_coords,
+            self.coincident,
         )
-        on_common = self.bodies[common].resolve_pose_of(of_attachment, wrt_attachment, graph)
-        if isinstance(on_common, list):
-            of_unsampled.extend(on_common)
-        return of_unsampled + wrt_unsampled[::-1] or wrt_pose.inv() * on_common * of_pose
+        if pose is None:
+            raise ConstraintViolation(
+                "kinematics", f"no pose places frame '{of_frame}' relative to frame '{wrt_frame}'"
+            )
+        return pose
 
 
 def kinematic_trees(graph: Graph) -> list[KinematicTreeModel]:
@@ -1102,6 +1097,11 @@ class KinematicGraphModel(ModelBase):
 
     A graph states a root for every body no joint attaches, which is what says the body is
     this graph's and not another's. A tree stands on one of them; the rest are only placed.
+
+    rigid_poses holds the poses between frames of the graph's bodies, except those between two
+    bodies of one tree with a moving joint between them. A pose between bodies of different trees,
+    or with a free body, is included as stated. That does not make it a mechanical attachment: the
+    graph does not say whether it holds permanently, in one configuration, or as a desired pose.
     """
 
     trees: tuple[KinematicTreeModel, ...]
@@ -1109,8 +1109,9 @@ class KinematicGraphModel(ModelBase):
     trees_under_graph: tuple[ComposedTree, ...]
     anchor: FrameModel
     tree_of: dict[URIRef, KinematicTreeModel]
+    rigid_poses: set[URIRef]
+    coincident: dict[URIRef, URIRef]
     pose_coords: dict[URIRef, PoseCoordModel]
-    joint_poses: dict[URIRef, bool]
     sampled_coords: dict[URIRef, bool]
     graph: Graph
 
@@ -1140,7 +1141,6 @@ class KinematicGraphModel(ModelBase):
 
         index = built[0] if built else _KinematicIndex(graph)
         self.pose_coords = index.pose_coords
-        self.joint_poses = index.joint_poses
         self.sampled_coords = index.sampled_coords
 
         # a jointed body belongs to its tree; the rest are placed, not articulated
@@ -1148,6 +1148,19 @@ class KinematicGraphModel(ModelBase):
             body: RigidBodyModel(body, graph, self.pose_coords, self.sampled_coords)
             for body in sorted(roots, key=str)
             if not is_attached(body, graph)
+        }
+
+        bodies = dict(self.free_bodies)
+        self.coincident = {}
+        for tree in self.trees:
+            bodies.update(tree.bodies)
+            self.coincident.update(tree.coincident)
+        body_by_frame = {frame: body for body, model in bodies.items() for frame in model.frames}
+        self.rigid_poses = {
+            pose
+            for frame, body in body_by_frame.items()
+            for wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
+            if wrt in body_by_frame and not self.moves_between(body, body_by_frame[wrt])
         }
 
         trees_under_graph = []
@@ -1159,111 +1172,50 @@ class KinematicGraphModel(ModelBase):
             )
         self.trees_under_graph = tuple(trees_under_graph)
 
-    def pose_in_anchor(
-        self, frame: URIRef, *, roots_being_placed: frozenset[URIRef] = frozenset()
-    ) -> RigidTransform | list[PoseCoordModel] | None:
-        """Resolve the pose of a frame relative to the graph's anchor frame.
+    def moves_between(self, body: URIRef, other_body: URIRef) -> bool:
+        """Whether both bodies are in one tree with a moving joint between them."""
+        tree = self.tree_of.get(body)
+        return (
+            tree is not None
+            and tree is self.tree_of.get(other_body)
+            and tree.rigid_root[body] != tree.rigid_root[other_body]
+        )
 
-        Use intra-body pose relations, fixed joints and inter-body placement
-        relations. For inter-body placements, resolve the transformation directly
-        to the placement frame rather than through the body's root frame.
-        Prefer fully sampled inter-body placement paths.
+    def pose_between(
+        self, of_frame: URIRef, wrt_frame: URIRef, *, relations: set[URIRef] | None = None
+    ) -> RigidTransform | list[PoseCoordModel] | None:
+        """Resolve the pose between two frames of the kinematic graph.
+
+        Follow the shortest permitted pose path, regardless of sampling
+        status. If relations is provided, restrict the search to its
+        intersection with rigid_poses.
+
+        Return None if the frames belong to bodies of the same kinematic
+        tree separated by a moving joint.
+
+        Resolve poses from the geometric relations stated in the graph.
+        Joint positions and runtime configuration changes are not evaluated.
 
         Returns:
             The rigid transformation, a list of unsampled pose coordinates
-            required by the selected path, or None if no supported placement
-            path exists.
-
-        After sampling or resetting coordinate values, the caller must
-        invalidate each corresponding entry using sampled_coords.pop(coord.id, None).
+            in path order, or None if no permitted path exists.
         """
-        graph, anchor = self.graph, self.anchor.id
-        if frame == anchor:
+        if of_frame == wrt_frame:
             return RigidTransform.identity()
-        if (None, URI_GEOM_PRED_SIMPLICES, frame) not in graph:
-            return None
-        body = body_of_frame(frame, graph)
-        tree = self.tree_of.get(body)
-        model = tree.bodies[body] if tree is not None else self.free_bodies.get(body)
-        if model is None:
-            return None
-
-        reference, bodies = model.root_frame.id, [model]
-        if tree is not None:
-            bodies = tree.bodies.values()
-            reference = (
-                anchor if body_of_frame(anchor, graph) in tree.bodies else tree.root_frame.id
-            )
-            body_in_reference = tree.pose_through_fixed_joints(
-                model.root_frame.id, reference, graph
-            )
-            if body_in_reference is None:
-                return None
-
-        on_body = resolve_pose(
-            frame, model.root_frame.id, graph, model.poses, self.pose_coords, self.sampled_coords
+        pose = resolve_pose(
+            of_frame,
+            wrt_frame,
+            self.graph,
+            self.rigid_poses if relations is None else relations & self.rigid_poses,
+            self.pose_coords,
+            self.sampled_coords,
+            self.coincident,
         )
-        if on_body is not None and tree is not None and reference == anchor:
-            return tree.pose_through_fixed_joints(frame, anchor, graph)
-        if anchor in model.frames:
-            in_anchor = resolve_pose(
-                frame, anchor, graph, model.poses, self.pose_coords, self.sampled_coords
-            )
-            if in_anchor is not None:
-                return in_anchor
-        # Consider only direct placement relations if no path to the body's root frame exists.
-        being_placed = frame if on_body is None else reference
-        if being_placed in roots_being_placed:
+        if pose is None or self.moves_between(
+            body_of_frame(of_frame, self.graph), body_of_frame(wrt_frame, self.graph)
+        ):
             return None
-        placements = (
-            [(model, frame)]
-            if on_body is None
-            else [(body, placed) for body in bodies for placed in body.frames]
-        )
-        unsampled_placement = None
-        for placed_body, placed in placements:
-            poses_of = relation_neighbors(placed, URI_GEOM_TYPE_POSE, graph, reverse=False)
-            poses_wrt = relation_neighbors(placed, URI_GEOM_TYPE_POSE, graph, reverse=True)
-            for neighbour, pose in poses_of + poses_wrt:
-                # Exclude pose relations between moving-joint attachment frames.
-                if not self.joint_poses.get(pose, True):
-                    continue
-                if on_body is not None and pose in placed_body.poses:
-                    continue
-                neighbour_in_anchor = self.pose_in_anchor(
-                    neighbour, roots_being_placed=roots_being_placed | {being_placed}
-                )
-                if neighbour_in_anchor is None:
-                    continue
-                body_root, body_poses = placed_body.root_frame.id, placed_body.poses
-                in_placed = None
-                if placed_body is model:
-                    in_placed = resolve_pose(
-                        frame, placed, graph, body_poses, self.pose_coords, self.sampled_coords
-                    )
-                elif (
-                    find_relation_path(
-                        placed,
-                        body_root,
-                        URI_GEOM_TYPE_POSE,
-                        graph,
-                        reverse=True,
-                        relations=body_poses,
-                    )
-                    is not None
-                ):
-                    in_placed = tree.pose_through_fixed_joints(frame, placed, graph)
-                if in_placed is None:
-                    continue
-                placed_in_neighbour = resolve_pose(
-                    placed, neighbour, graph, {pose}, self.pose_coords, self.sampled_coords
-                )
-                steps = (in_placed, placed_in_neighbour, neighbour_in_anchor)
-                unsampled = [coord for step in steps if isinstance(step, list) for coord in step]
-                if not unsampled:
-                    return neighbour_in_anchor * placed_in_neighbour * in_placed
-                unsampled_placement = unsampled_placement or unsampled
-        return unsampled_placement
+        return pose
 
     def mount(self, body: URIRef) -> Mount | None:
         """The body's fixed parent joint, or None if it has none."""

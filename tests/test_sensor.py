@@ -43,6 +43,33 @@ ws set (ns=n) wss { workspace table }
 agn set (ns=n) agns { agent robot, agent helper }
 scene (ns=n) s { obj set <objs> ws set <wss> agn set <agns> }
 """
+TWO_AGENTS_INST = """import "two.scene"
+ns n = "https://example.test/"
+ktree (ns=n) r_tree { root: <r_body.r_wrist> body r_body { frame r_wrist { } } joints { } }
+ktree (ns=n) h_tree { root: <h_body.h_wrist> body h_body { frame h_wrist { } } joints { } }
+scene inst (ns=n) sx {
+    scene: <s>
+    agn <agns.robot> {
+        model r-mjc as mjcf { sys path = "r.xml" map tree <r_tree> MAPPINGS }
+        camera wrist { frame: <r_tree.r_body.r_wrist> type: rgb resolution: (640, 480)
+            fov: 45 deg update-rate: 30.0 Hz }
+        force-torque ft { frame: <r_tree.r_body.r_wrist> observes: force torque
+            update-rate: 500.0 Hz }
+    }
+    agn <agns.helper> {
+        model h-mjc as mjcf { sys path = "h.xml" map tree <h_tree> }
+        camera wrist { frame: <h_tree.h_body.h_wrist> type: rgb resolution: (640, 480)
+            fov: 1.2 rad update-rate: 30.0 Hz }
+    }
+}
+"""
+
+
+def _two_agents(tmp_path, mappings=""):
+    (tmp_path / "two.scene").write_text(TWO_AGENTS)
+    path = tmp_path / "two.scenex"
+    path.write_text(TWO_AGENTS_INST.replace("MAPPINGS", mappings))
+    return scenex_metamodel().model_from_file(path)
 
 
 def test_lab_scenex_agent_tree_link_and_sensors_emit_rdf():
@@ -116,29 +143,7 @@ def test_get_update_rate_accepts_direct_literal_without_model_type():
 
 def test_two_agents_may_each_carry_a_wrist_camera(tmp_path):
     """A sensor is scoped by its agent, so one name serves every robot that has one."""
-    (tmp_path / "two.scene").write_text(TWO_AGENTS)
-    path = tmp_path / "two.scenex"
-    path.write_text(
-        """import "two.scene"
-ns n = "https://example.test/"
-ktree (ns=n) r_tree { root: <r_body.r_wrist> body r_body { frame r_wrist { } } joints { } }
-ktree (ns=n) h_tree { root: <h_body.h_wrist> body h_body { frame h_wrist { } } joints { } }
-scene inst (ns=n) sx {
-    scene: <s>
-    agn <agns.robot> {
-        model r-mjc as mjcf {sys path = "r.xml" map tree <r_tree> }
-        camera wrist { frame: <r_tree.r_body.r_wrist> type: rgb resolution: (640, 480)
-            fov: 1.2 rad update-rate: 30.0 Hz }
-    }
-    agn <agns.helper> {
-        model h-mjc as mjcf {sys path = "h.xml" map tree <h_tree> }
-        camera wrist { frame: <h_tree.h_body.h_wrist> type: rgb resolution: (640, 480)
-            fov: 1.2 rad update-rate: 30.0 Hz }
-    }
-}
-"""
-    )
-    model = scenex_metamodel().model_from_file(path)
+    model = _two_agents(tmp_path)
     graph = create_scenex_model_graph(model)
     cams = {a.agn.name: a.sensors[0].uri for a in model.scene_insts[0].modelled_agns}
     assert cams["robot"] == URIRef("https://example.test/sx/robot/wrist")
@@ -149,35 +154,15 @@ scene inst (ns=n) sx {
 
 def test_an_agents_sensors_are_read_with_the_entities_its_own_models_map(tmp_path):
     """The helper's model maps the robot's sensor too, but only the hosting agent's count."""
-    (tmp_path / "two.scene").write_text(TWO_AGENTS)
-    path = tmp_path / "two.scenex"
-    path.write_text(
-        """import "two.scene"
-ns n = "https://example.test/"
-ktree (ns=n) r_tree { root: <r_body.r_wrist> body r_body { frame r_wrist { } } joints { } }
-ktree (ns=n) h_tree { root: <h_body.h_wrist> body h_body { frame h_wrist { } } joints { } }
-scene inst (ns=n) sx {
-    scene: <s>
-    agn <agns.robot> {
-        model r-mjc as mjcf { sys path = "r.xml" map tree <r_tree>
-            map sensor <ft> force to "ft_force", torque to "ft_torque"
-            map sensor <wrist> to "wrist_cam" }
-        force-torque ft { frame: <r_tree.r_body.r_wrist> observes: force torque
-            update-rate: 500.0 Hz }
-        camera wrist { frame: <r_tree.r_body.r_wrist> type: rgb resolution: (640, 480)
-            fov: 45 deg update-rate: 30.0 Hz }
-    }
-    agn <agns.helper> {
-        model h-mjc as mjcf { sys path = "h.xml" map tree <h_tree> }
-    }
-}
-"""
+    scenex = _two_agents(
+        tmp_path,
+        'map sensor <ft> force to "ft_force", torque to "ft_torque" '
+        'map sensor <wrist> to "wrist_cam"',
     )
-    scenex = scenex_metamodel().model_from_file(path)
     graph = create_scenex_model_graph(scenex)
     [scene_inst] = scenex.scene_insts
     robot, helper = scene_inst.modelled_agns
-    ft_uri, camera_uri = (sensor.uri for sensor in robot.sensors)
+    camera_uri, ft_uri = (sensor.uri for sensor in robot.sensors)
     foreign = URIRef(f"{helper.models[0].uri}/ft")
     graph.add((helper.models[0].uri, URI_EXEC_PRED_HAS_MAPPING, foreign))
     graph.add((foreign, URI_EXEC_PRED_MAPS, ft_uri))
@@ -188,9 +173,9 @@ scene inst (ns=n) sx {
     ft = instance.agent_sensors[robot.agn.uri][ft_uri]
     camera = instance.agent_sensors[robot.agn.uri][camera_uri]
 
-    assert instance.agent_sensors[helper.agn.uri] == {}
+    assert set(instance.agent_sensors[helper.agn.uri]) == {helper.sensors[0].uri}
     assert type(ft) is SensorModel
-    assert ft.frame == robot.sensors[0].frame.uri
+    assert ft.frame == robot.sensors[1].frame.uri
     assert ft.update_rate == 500.0
     assert ft.observes == {
         OBSERVED_QUANTITIES["force"]: "ft_force",
@@ -202,9 +187,7 @@ scene inst (ns=n) sx {
     assert camera.observes == {OBSERVED_QUANTITIES["image"]: "wrist_cam"}
     # a sensor's mapping names what measures it, not a body or tree the model moves
     [model] = instance.agent_models[robot.agn.uri].values()
-    assert {
-        (mapping.target_id, mapping.target_type) for mapping in get_model_mappings(model)
-    } == {
+    assert {(mapping.target_id, mapping.target_type) for mapping in get_model_mappings(model)} == {
         (robot.models[0].mappings[0].target.uri, URI_GEOM_TYPE_KTREE),
         (ft.id, SOSA.Sensor),
         (camera.id, SOSA.Sensor),
@@ -221,23 +204,5 @@ scene inst (ns=n) sx {
     ids=["camera-observes-nothing", "not-observed", "mapped-twice"],
 )
 def test_a_sensor_maps_only_quantities_it_observes_once_each(tmp_path, mapping):
-    (tmp_path / "two.scene").write_text(TWO_AGENTS)
-    path = tmp_path / "one.scenex"
-    path.write_text(
-        f"""import "two.scene"
-ns n = "https://example.test/"
-ktree (ns=n) r_tree {{ root: <r_body.r_wrist> body r_body {{ frame r_wrist {{ }} }} joints {{ }} }}
-scene inst (ns=n) sx {{
-    scene: <s>
-    agn <agns.robot> {{
-        model r-mjc as mjcf {{ sys path = "r.xml" map tree <r_tree> {mapping} }}
-        force-torque ft {{ frame: <r_tree.r_body.r_wrist> observes: force torque
-            update-rate: 500.0 Hz }}
-        camera wrist {{ frame: <r_tree.r_body.r_wrist> type: rgb resolution: (640, 480)
-            fov: 45 deg update-rate: 30.0 Hz }}
-    }}
-}}
-"""
-    )
     with pytest.raises(TextXSemanticError, match="each mapped quantity is one the sensor observes"):
-        scenex_metamodel().model_from_file(path)
+        _two_agents(tmp_path, mapping)

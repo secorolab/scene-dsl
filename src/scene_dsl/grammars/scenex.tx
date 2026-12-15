@@ -23,9 +23,13 @@ ElementModel:
 '}'
 ;
 
-ElementMapping: TreeMapping | BodyMapping ;
+ElementMapping: TreeMapping | BodyMapping | SensorMapping ;
 TreeMapping: 'map' 'tree' '<' tree=[KinematicTreeModel|FQN] '>' ('to' entity=STRING)? ;
 BodyMapping: 'map' 'body' '<' body=[RigidBody|FQN] '>' ('to' entity=STRING)? ;
+SensorMapping:
+    'map' 'sensor' '<' sensor=[SensorBase|FQN] '>' ('to' entity=STRING | channels+=SensorChannel[',']) ;
+SensorChannel: measure=SensorMeasure 'to' entity=STRING ;
+SensorMeasure: ForceTorqueMeasure | ImuMeasure ;
 
 ModelKind: 'urdf' | 'mjcf' | 'usd' ;
 ModelSpecification: SystemPath | PackagePath | PyModuleAttr ;

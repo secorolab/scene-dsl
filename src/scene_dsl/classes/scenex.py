@@ -15,6 +15,7 @@ from scene_dsl.classes.scene import (
     SimilarAgentSet,
     SimilarObjectSet,
 )
+from scene_dsl.classes.sensors import SensorBase
 
 
 class ElementModel(IHasNamespace):
@@ -97,6 +98,22 @@ class BodyMapping(ElementMapping):
     @property
     def target(self) -> RigidBody:
         return self.body
+
+
+class SensorMapping(ElementMapping):
+    """A sensor, and the model entity that is it or that measures each quantity it observes."""
+
+    sensor: SensorBase
+    channels: list
+
+    def __init__(self, parent, sensor, channels, entity=None) -> None:
+        super().__init__(parent=parent, entity=entity)
+        self.sensor = sensor
+        self.channels = channels
+
+    @property
+    def target(self) -> SensorBase:
+        return self.sensor
 
 
 class ElementModelRef:

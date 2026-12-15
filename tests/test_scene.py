@@ -21,8 +21,9 @@ from scene_dsl.classes.common import IHasNamespace, PackagePath
 from scene_dsl.langs import scene_metamodel, scenex_metamodel
 from scene_dsl.rdf.scene import create_scene_model_graph
 from scene_dsl.rdf.scenex import URI_MJCF_MUJOCO, create_scenex_model_graph
+from scene_dsl.rdf_parser.mappings import get_model_mappings
 from scene_dsl.rdf_parser.scene import SceneModel
-from scene_dsl.rdf_parser.scenex import SceneInstanceModel, get_kinematic_mappings
+from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 from scene_dsl.rdf_parser.vocab import URI_BDD_TYPE_SCENE, URI_USD_STAGE
 
 from .test_common import MODELS_DIR
@@ -418,6 +419,28 @@ def test_modelled_object_reference_rejects_duplicate_body_mapping(tmp_path):
         scenex_metamodel().model_from_file(model_path)
 
 
+def test_object_set_model_rejects_mappings(tmp_path):
+    """One body cannot be every object of the set that shares the model."""
+    (tmp_path / "set.scene").write_text(
+        'ns n="https://example.test/" '
+        "similar obj set (ns=n) balls { base name: ball count: 2 } "
+        "agn set (ns=n) agents { agent robot } "
+        "scene (ns=n) set-scene { obj set <balls> agn set <agents> }"
+    )
+    model_path = tmp_path / "set.scenex"
+    model_path.write_text(
+        'import "set.scene" ns x="https://example.test/instance/" '
+        "scene inst (ns=x) set-instance { scene: <set-scene> "
+        "kgraph (ns=x) graph { anchor: <world.root> "
+        "body world { frame root {} } body ball { frame root {} } } "
+        'obj set <balls> { model ball-mjc as mjcf { sys path = "ball.xml" '
+        "map body <graph.ball> } } }"
+    )
+
+    with pytest.raises(TextXSemanticError, match="every object of the set shares the model"):
+        scenex_metamodel().model_from_file(model_path)
+
+
 def test_scene_parser_rejects_mapping_without_target():
     model = scenex_metamodel().model_from_file(MODELS_DIR / "lab.scenex")
     scene_instance = model.scene_insts[0]
@@ -461,7 +484,7 @@ def test_object_set_without_body_mappings_returns_none():
     assert parsed.models == {}
     assert all(
         not any(
-            get_kinematic_mappings(resource, URI_GEOM_TYPE_RIGID_BODY)
+            get_model_mappings(resource, URI_GEOM_TYPE_RIGID_BODY)
             for resource in parsed.object_models[modelled.obj.uri].values()
         )
         for modelled in scene_instance.modelled_objs

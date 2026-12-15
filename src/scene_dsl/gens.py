@@ -9,14 +9,17 @@ from jinja2 import Environment, FileSystemLoader
 from rdf_utils import DatasetFormat
 from rdf_utils.models.prov import create_pkg_bundle, record_graph_to_text
 from rdf_utils.models.textx import record_model_to_graph
+from rdf_utils.models.vocab import URI_EXEC_TYPE_SCENE_INST
 from rdf_utils.naming import get_valid_var_name
-from rdflib import Dataset, Graph, URIRef
+from rdflib import RDF, Dataset, Graph, URIRef
 from textx import get_location
 
 from scene_dsl.dot import create_dot
 from scene_dsl.kdl_tree import build_kdl_trees
 from scene_dsl.rdf.scene import create_scene_model_graph
 from scene_dsl.rdf.scenex import create_scenex_model_graph
+from scene_dsl.rdf_parser.kinematics import kinematic_trees
+from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 
 KDL_TEMPLATE = "templates/kdl.hpp.jinja2"
 
@@ -149,7 +152,11 @@ def scenex_dot_gen(metamodel, model, output_path, overwrite, debug, **kwargs):
 
 def kdl_header(graph: Graph, name: str, source: str) -> str:
     """The C++ header building the graph's KDL trees, in namespace NAME, naming SOURCE."""
-    trees = build_kdl_trees(graph)
+    instances = [
+        SceneInstanceModel(instance_id, graph)
+        for instance_id in graph.subjects(RDF.type, URI_EXEC_TYPE_SCENE_INST)
+    ]
+    trees = build_kdl_trees(graph, kinematic_trees(graph), instances)
 
     env = Environment(loader=FileSystemLoader(Path(__file__).parent), keep_trailing_newline=True)
     template = env.get_template(KDL_TEMPLATE)

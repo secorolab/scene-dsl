@@ -1,4 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
+from rdf_utils.models.vocab import (
+    URI_QUDT_QK_ANG_VEL,
+    URI_QUDT_QK_FORCE,
+    URI_QUDT_QK_LIN_ACCEL,
+    URI_QUDT_QK_TORQUE,
+)
 from rdf_utils.namespace import URL_SECORO_MM
 from rdflib import Namespace
 
@@ -11,6 +17,29 @@ NS_MM_BDD = Namespace(f"{URL_SECORO_MM}/acceptance-criteria/bdd#")
 NS_MM_SENS = Namespace(f"{URL_SECORO_MM}/robot/sensors#")
 
 URI_SENS_PRED_UPDATE_RATE = NS_MM_SENS["update-rate"]
+URI_SENS_PRED_CAMERA_KIND = NS_MM_SENS["camera-kind"]
+URI_SENS_PRED_FIELD_OF_VIEW = NS_MM_SENS["field-of-view"]
+URI_SENS_PRED_FRAME = NS_MM_SENS["frame"]
+URI_SENS_PRED_RESOLUTION_HEIGHT = NS_MM_SENS["resolution-height"]
+URI_SENS_PRED_RESOLUTION_WIDTH = NS_MM_SENS["resolution-width"]
+URI_SENS_TYPE_CAMERA = NS_MM_SENS["Camera"]
+URI_SENS_TYPE_FORCE_TORQUE_SENSOR = NS_MM_SENS["ForceTorqueSensor"]
+URI_SENS_TYPE_IMU = NS_MM_SENS["IMU"]
+
+CAMERA_OBSERVES = {
+    "rgb": ["image"],
+    "depth": ["depth-image"],
+    "rgbd": ["image", "depth-image"],
+}
+OBSERVED_QUANTITIES = {
+    "force": URI_QUDT_QK_FORCE,
+    "torque": URI_QUDT_QK_TORQUE,
+    "angular-velocity": URI_QUDT_QK_ANG_VEL,
+    "linear-acceleration": URI_QUDT_QK_LIN_ACCEL,
+    "orientation": NS_MM_SENS["orientation"],
+    "image": NS_MM_SENS["image"],
+    "depth-image": NS_MM_SENS["depth-image"],
+}
 
 URI_XML_DOCUMENT = NS_XML["document"]
 URI_URDF_ROBOT = NS_URDF["robot"]

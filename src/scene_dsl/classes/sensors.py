@@ -5,6 +5,7 @@ from rdflib import Namespace, URIRef
 
 from scene_dsl.classes.common import IHasNamespace, IntVector
 from scene_dsl.classes.geom import Frame
+from scene_dsl.rdf_parser.vocab import CAMERA_OBSERVES
 
 
 class SensorBase(IHasNamespace):
@@ -40,6 +41,7 @@ class CameraSensorSpec(SensorBase):
     resolution: IntVector
     fov: float
     fov_unit: str
+    observes: list[str]
 
     def __init__(
         self,
@@ -60,6 +62,7 @@ class CameraSensorSpec(SensorBase):
         self.resolution = resolution
         self.fov = fov
         self.fov_unit = fov_unit
+        self.observes = CAMERA_OBSERVES[cam_type]
 
 
 class ForceTorqueSensorSpec(SensorBase):

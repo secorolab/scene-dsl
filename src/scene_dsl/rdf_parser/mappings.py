@@ -14,7 +14,7 @@ from rdf_utils.models.vocab import (
     URI_GEOM_TYPE_RIGID_BODY,
 )
 from rdflib import Graph, URIRef
-from rdflib.namespace import SOSA
+from rdflib.namespace import SOSA, split_uri
 
 from scene_dsl.rdf_parser.common import ensure_one_obj_literal, ensure_one_obj_uri
 
@@ -32,6 +32,12 @@ class ModelMapping:
     target_type: URIRef
     entity: str | None = None
     observes: URIRef | None = None
+
+    def body_resource(self, body: URIRef) -> tuple[URIRef, str]:
+        """Return the model resource and entity name for a body."""
+        # a tree mapping names the tree, so its bodies keep their own names
+        entity = self.entity if self.target_id == body else None
+        return self.model_id, entity or split_uri(body)[1]
 
 
 @dataclass

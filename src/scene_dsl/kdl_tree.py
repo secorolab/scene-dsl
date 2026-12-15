@@ -49,28 +49,23 @@ def _joint_data(
             f"the joint transformation requires sampling of the following "
             f"pose coordinates: {coord_ids}",
         )
-    if not isinstance(joint, RevoluteJointModel):
-        return {
-            "name": _declared_name(tree, joint.id),
-            "iri": str(joint.id),
-            "axis": None,
-        }, transform
-
-    parent_frame = joint.frame_on(parent)
-    parent_body = tree.bodies[parent]
-    parent_attachment = parent_body.pose_between(parent_frame, parent_body.root_frame.id, graph)
-    axis = np.zeros(3)
-    axis["xyz".index(joint.axis_on(parent_frame))] = 1.0
-    return (
-        {
-            "name": _declared_name(tree, joint.id),
-            "iri": str(joint.id),
-            "origin": parent_attachment.translation,
-            "axis": parent_attachment.rotation.apply(axis),
-            "rotor_inertia": joint.rotor_inertia,
-        },
-        transform,
-    )
+    data = {
+        "name": _declared_name(tree, joint_id),
+        "iri": str(joint_id),
+        "axis": None,
+    }
+    if isinstance(joint, RevoluteJointModel):
+        parent_frame = joint.frame_on(parent)
+        parent_body = tree.bodies[parent]
+        attachment = parent_body.pose_between(parent_frame, parent_body.root_frame.id, graph)
+        axis = np.zeros(3)
+        axis["xyz".index(joint.axis_on(parent_frame))] = 1.0
+        data.update(
+            origin=attachment.translation,
+            axis=attachment.rotation.apply(axis),
+            rotor_inertia=joint.rotor_inertia,
+        )
+    return data, transform
 
 
 def _body_frame_segments(
@@ -290,22 +285,15 @@ def _owning_instance(
         or stated.mass is None
         or stated.tensor is None
     ]
-    models_by_owner = set()
-    for owner in owners:
-        sources = []
-        for body in bodies_without_stated_inertia:
-            mapped = owner.mapped_model(body, tree)
-            if mapped is None:
-                sources.append(None)
-                continue
-
-            mapping = mapped.mapping
-            entity = split_uri(body)[1]
-            if mapping.target_id == body:
-                entity = mapping.entity or entity
-            sources.append((mapping.model_id, entity))
-
-        models_by_owner.add(tuple(sources))
+    models_by_owner = {
+        tuple(
+            mapped.mapping.body_resource(body)
+            if (mapped := owner.mapped_model(body, tree))
+            else None
+            for body in bodies_without_stated_inertia
+        )
+        for owner in owners
+    }
     if len(models_by_owner) > 1:
         raise ConstraintViolation(
             "kinematics",

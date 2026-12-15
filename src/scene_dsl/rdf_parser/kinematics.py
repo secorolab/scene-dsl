@@ -82,7 +82,6 @@ from rdf_utils.models.vocab import (
     URI_SHAPES_PRED_ATTACHED_TO_FRAME,
 )
 from rdflib import RDF, Graph, Literal, URIRef
-from rdflib.namespace import split_uri
 from scipy.spatial.transform import RigidTransform
 
 from scene_dsl.rdf_parser.common import ensure_one_obj_literal, ensure_one_obj_uri
@@ -390,11 +389,7 @@ class RigidBodyModel(ModelBase):
                 f"nothing states the inertia of body '{self.id}': give it mass and "
                 f"inertia-matrix in the scene, or map it to a model file that states them",
             )
-        # a tree mapping names the tree, so its bodies keep their own names
-        entity = split_uri(self.id)[1]
-        if mapped.mapping.target_id == self.id:
-            entity = mapped.mapping.entity or entity
-        mass, com, tensor = read_body_inertia((mapped.mapping.model_id, entity), graph)
+        mass, com, tensor = read_body_inertia(mapped.mapping.body_resource(self.id), graph)
         return MassProperties(mass=mass, com=com, tensor=tensor)
 
 

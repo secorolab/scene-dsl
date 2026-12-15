@@ -41,6 +41,7 @@ from rdf_utils.models.vocab import (
     URI_KC_EXT_PRED_ROOT,
     URI_KC_EXT_PRED_TIP,
     URI_KC_EXT_PRED_UPPER,
+    URI_KC_EXT_TYPE_FIXED_JOINT,
     URI_KC_EXT_TYPE_JOINT_COUPLING,
     URI_KC_EXT_TYPE_JOINT_LIMIT,
     URI_KC_EXT_TYPE_SCLERONOMIC,
@@ -316,6 +317,7 @@ def add_joint(graph: Graph, joint: JointBase) -> None:
     graph.add((joint.uri, RDF.type, URI_KC_TYPE_JOINT))
 
     if isinstance(joint, FixedJoint):
+        graph.add((joint.uri, RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT))
         graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, joint.parent_frame.uri))
         graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, joint.child_frame.uri))
         return

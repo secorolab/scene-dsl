@@ -6,17 +6,26 @@ from pathlib import Path
 import numpy as np
 import pytest
 from rdf_utils.constraints import ConstraintViolation
-from rdf_utils.models.geom_coord import PoseCoordModel
+from rdf_utils.models.geom_coord import (
+    get_coord_vectorxyz,
+    get_pose_coord_vals,
+    get_transform_between_frames,
+    set_coord_vectorxyz,
+)
 from rdf_utils.models.vocab import (
     URI_DISTRIB_TYPE_SAMPLED_QUANTITY,
     URI_DYN_PRED_OF_BODY,
     URI_GEOM_PRED_ALPHA,
     URI_GEOM_PRED_BETA,
     URI_GEOM_PRED_GAMMA,
+    URI_GEOM_PRED_OF_POSE,
+    URI_GEOM_PRED_OF_POSITION,
     URI_GEOM_PRED_X,
     URI_GEOM_PRED_Y,
     URI_GEOM_PRED_Z,
+    URI_KC_EXT_PRED_ANCHOR,
     URI_KC_EXT_PRED_OF_JOINT,
+    URI_KC_EXT_TYPE_FIXED_JOINT,
     URI_KC_EXT_TYPE_JOINT_LIMIT,
     URI_KC_PRED_BETWEEN_ATTACHMENTS,
     URI_KC_PRED_JOINTS,
@@ -32,6 +41,7 @@ from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.scenex import create_scenex_model_graph
 from scene_dsl.rdf_parser.kinematics import (
     RevoluteJointModel,
+    RigidBodyModel,
     body_of_frame,
     kinematic_graphs,
     kinematic_trees,
@@ -160,13 +170,13 @@ URDF = """<robot name="arm">
 """
 
 
-def _graph(tmp_path: Path, kind: str = "mjcf", model: str = MJCF):
-    """The RDF the scene model emits."""
+def _graph(tmp_path: Path, kind: str = "mjcf", model: str = MJCF, scenex: str | None = None):
+    """Generate the RDF graph from the scene model."""
     write_example_scene(tmp_path)
     (tmp_path / "arm.model").write_text(model)
-    (tmp_path / "sx.scenex").write_text(SCENEX.format(kind=kind))
-    scenex = scenex_metamodel().model_from_file(str(tmp_path / "sx.scenex"))
-    return create_scenex_model_graph(model=scenex)
+    (tmp_path / "sx.scenex").write_text(scenex or SCENEX.format(kind=kind))
+    scenex_model = scenex_metamodel().model_from_file(str(tmp_path / "sx.scenex"))
+    return create_scenex_model_graph(model=scenex_model)
 
 
 def _parse(tmp_path: Path, kind: str = "mjcf", model: str = MJCF):
@@ -299,15 +309,15 @@ def test_a_body_nothing_states_an_inertia_for_is_an_error(tmp_path):
 
 
 def test_a_frame_needs_a_pose_to_be_placed_on_its_body(tmp_path):
-    """A frame that is not the body's root is somewhere, and the scene has to say where."""
-    [tree], _ = _parse(tmp_path)
+    """Require a pose path between a body frame and its root frame."""
+    [tree], graph = _parse(tmp_path)
     base = tree.bodies[_body(tree, "base")]
     [anchor] = [frame for frame in base.frames if _name(frame) == "j1_anchor"]
 
-    assert np.allclose(base.pose_of(anchor).translation, (0.0, 0.0, 0.15))
-    assert base.pose_of(base.root_frame.id).translation.tolist() == [0.0, 0.0, 0.0]
-    with pytest.raises(ConstraintViolation, match="no pose places frame"):
-        base.pose_of(URIRef("https://example.test/arm/base/nowhere"))
+    assert np.allclose(base.pose_of(anchor, graph).translation, (0.0, 0.0, 0.15))
+    assert base.pose_of(base.root_frame.id, graph).translation.tolist() == [0.0, 0.0, 0.0]
+    with pytest.raises(ConstraintViolation, match="No pose path from frame"):
+        base.pose_of(URIRef("https://example.test/arm/base/nowhere"), graph)
 
 
 MARKER = URIRef("https://example.test/arm/link1/marker")
@@ -355,7 +365,7 @@ def test_a_frame_with_neither_position_nor_orientation_is_an_error(tmp_path):
         (URI_GEOM_PRED_ALPHA, URI_GEOM_PRED_BETA, URI_GEOM_PRED_GAMMA),
     )
 
-    with pytest.raises(ConstraintViolation, match="leaves its orientation to be sampled"):
+    with pytest.raises(ConstraintViolation, match="requires orientation sampling"):
         build_kdl_trees(
             graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
         )
@@ -417,6 +427,7 @@ def test_a_second_path_to_a_body_is_rejected(tmp_path):
     ns = "https://example.test/"
     duplicate = URIRef(f"{ns}arm/j1_again")
     graph.add((duplicate, RDF.type, URI_KC_TYPE_JOINT))
+    graph.add((duplicate, RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT))
     graph.add((duplicate, URI_KC_PRED_BETWEEN_ATTACHMENTS, URIRef(f"{ns}arm/base/j1_anchor")))
     graph.add((duplicate, URI_KC_PRED_BETWEEN_ATTACHMENTS, URIRef(f"{ns}arm/link1/link1_origin")))
     graph.add((URIRef(f"{ns}arm"), URI_KC_PRED_JOINTS, duplicate))
@@ -642,12 +653,13 @@ def test_a_frame_whose_own_pose_has_a_sampled_part_has_a_sampled_pose(tmp_path):
     _drop_values(graph, coord, (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z))
 
     bodies = {body: model for tree in kinematic_trees(graph) for body, model in tree.bodies.items()}
-    frame_poses = bodies[body_of_frame(MARKER, graph)].frame_poses
-    sampled = frame_poses[MARKER]
-    assert isinstance(sampled, PoseCoordModel)
-    assert sampled.relation.wrt_id == URIRef(f"{NS}arm/link1/link1_origin")
-    assert sampled.position_coord.id == URIRef(coord)
-    assert not isinstance(frame_poses[URIRef(f"{NS}arm/link1/tcp")], PoseCoordModel)
+    link1 = bodies[body_of_frame(MARKER, graph)]
+    with pytest.raises(
+        ConstraintViolation,
+        match=f"requires sampling of the following pose coordinates: '{MARKER_POSE}-coord'",
+    ):
+        link1.pose_of(MARKER, graph)
+    assert np.allclose(link1.pose_of(URIRef(f"{NS}arm/link1/tcp"), graph).translation, (0, 0, 0.4))
 
 
 def test_a_mount_is_the_fixed_joint_a_body_hangs_by(tmp_path):
@@ -664,3 +676,305 @@ def test_a_mount_is_the_fixed_joint_a_body_hangs_by(tmp_path):
     # hung by a moving joint, or by none
     assert kgraph.mount(_body(tree, "link1")) is None
     assert kgraph.mount(_body(tree, "base")) is None
+
+
+def test_joint_requires_explicit_fixed_or_revolute_type(tmp_path):
+    graph = _graph(tmp_path)
+    fixed_joints = set(graph.subjects(RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT))
+    assert {_name(joint) for joint in fixed_joints} == {"tip_on_base", "tool_on_arm"}
+
+    graph.remove((URIRef(f"{NS}tool/tip_on_base"), RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT))
+    with pytest.raises(ConstraintViolation, match="must be typed as FixedJoint or RevoluteJoint"):
+        kinematic_trees(graph)
+
+
+# An object with root frame c and additional frame h, placed relative to a table.
+PLACED = """import "example.scene"
+
+ns n = "https://example.test/"
+
+distrib (ns=n) uxyz {{ uniform {{ dimension: 3 lower: (-1.0, -1.0, -1.0) upper: (1.0, 1.0, 1.0) }} }}
+distrib (ns=n) rot {{ uniform-rotation }}
+
+scene inst (ns=n) sx {{
+    scene: <s>
+    kgraph (ns=n) g {{ anchor: <world.root>
+        body world {{ frame root {{ }} }}
+        body table {{ frame surface {{
+            pose surface_in_world {{ wrt: <world.root> xyz: (1, 2, 0.75) m
+                orientation: euler {{ angles: (0, 0, 90) unit: deg }} }}
+        }} }}
+        body obj {{
+            frame c {{ {c} }}
+            frame h {{ {h} }}
+        }}
+    }}
+}}
+"""
+ROTATED = "orientation: euler { axes: xyz extrinsic angles: (90, 0, 30) unit: deg }"
+STATED = f"xyz: (0.1, 0, 0.2) m {ROTATED}"
+SAMPLED = f"xyz: sample <uxyz> m {ROTATED}"
+
+
+@pytest.mark.parametrize(
+    ("c", "h", "unsampled", "kdl_error"),
+    [
+        pytest.param(
+            f"pose c_in_table {{ wrt: <table.surface> {STATED} }}",
+            f"pose h_in_table {{ wrt: <table.surface> {STATED} }}",
+            [],
+            None,
+            id="no pose path on the body",
+        ),
+        pytest.param(
+            f"pose c_in_table {{ wrt: <table.surface> {SAMPLED} }}",
+            f"pose h_in_c {{ wrt: <obj.c> {STATED} }}",
+            ["c_in_table"],
+            None,
+            id="sampled object",
+        ),
+        pytest.param(
+            f"pose c_in_world {{ wrt: <world.root> {STATED} }} "
+            f"pose c_in_h {{ wrt: <obj.h> {SAMPLED} }}",
+            "",
+            ["c_in_h"],
+            "must be traversed forward",
+            id="inverted",
+        ),
+        pytest.param(
+            f"pose c_in_table {{ wrt: <table.surface> {SAMPLED} }}",
+            "pose h_in_c { wrt: <obj.c> xyz: (0.1, 0, 0.2) m orientation: quat { sample <rot> } }",
+            ["h_in_c", "c_in_table"],
+            "requires orientation sampling",
+            id="position and orientation",
+        ),
+    ],
+)
+def test_free_body_pose_before_and_after_sampling(tmp_path, c, h, unsampled, kdl_error):
+    graph = _graph(tmp_path, scenex=PLACED.format(c=c, h=h))
+    [kgraph] = kinematic_graphs(graph)
+    if kdl_error is not None:
+        with pytest.raises(ConstraintViolation, match=kdl_error):
+            build_kdl_trees(graph, kinematic_trees(graph), [])
+
+    frame = URIRef(f"{NS}g/obj/h")
+    if unsampled:
+        coords = kgraph.pose_in_anchor(frame)
+        assert [_name(coord.relation.id) for coord in coords] == unsampled
+        rng = np.random.default_rng(0)
+        for coord in coords:
+            get_pose_coord_vals(coord, graph, rng=rng, sample_graph=graph)
+            kgraph.sampled_coords.pop(coord.id, None)
+    expected = get_transform_between_frames(frame, kgraph.anchor.id, graph, reverse=True)
+    assert np.allclose(kgraph.pose_in_anchor(frame).as_matrix(), expected.as_matrix())
+
+
+@pytest.mark.parametrize(
+    ("coord", "predicate", "message"),
+    [
+        ("coord", URI_GEOM_PRED_OF_POSE, "exactly one selected coordinate, found 0"),
+        ("position-coord", URI_GEOM_PRED_OF_POSITION, "does not link to a valid coord"),
+    ],
+)
+def test_invalid_coordinate_validation_is_deferred_until_pose_resolution(
+    tmp_path, coord, predicate, message
+):
+    graph = _graph(tmp_path)
+    graph.remove((URIRef(f"{MARKER_POSE}-{coord}"), predicate, None))
+    [tree] = kinematic_trees(graph)
+    link1 = _body(tree, "link1")
+
+    for body in (tree.bodies[link1], RigidBodyModel(link1, graph)):
+        tcp = body.pose_of(URIRef(f"{NS}arm/link1/tcp"), graph)
+        assert np.allclose(tcp.translation, (0, 0, 0.4))
+        with pytest.raises(ConstraintViolation, match=message):
+            body.pose_of(MARKER, graph)
+
+
+XYZ = (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z)
+
+
+def test_shared_sampling_cache_invalidation(tmp_path):
+    graph = _graph(tmp_path)
+    graph.set((URIRef(f"{NS}lab"), URI_KC_EXT_PRED_ANCHOR, URIRef(f"{NS}arm/link1/link1_origin")))
+    _drop_values(graph, f"{MARKER_POSE}-position-coord", XYZ)
+    [tree] = kinematic_trees(graph)
+    [kgraph] = kinematic_graphs(graph, [tree])
+    link1 = tree.bodies[_body(tree, "link1")]
+
+    [coord] = kgraph.pose_in_anchor(MARKER)
+    set_coord_vectorxyz(coord.position_coord, (0.2, 0.0, 0.0), graph)
+    assert kgraph.pose_in_anchor(MARKER) == [coord]
+    kgraph.sampled_coords.pop(coord.id, None)
+    assert np.allclose(kgraph.pose_in_anchor(MARKER).translation, (0.2, 0, 0))
+    assert np.allclose(link1.pose_of(MARKER, graph).translation, (0.2, 0, 0))
+
+    _drop_values(graph, f"{MARKER_POSE}-position-coord", XYZ)
+    link1.sampled_coords.pop(coord.id, None)
+    assert kgraph.pose_in_anchor(MARKER) == [coord]
+
+
+# A camera attached to a mount through a fixed joint.
+# The flash and light are fixed to the camera, and the door has a revolute joint.
+# The world frame is posed relative to the camera's lens frame.
+RIG = """import "example.scene"
+
+ns n = "https://example.test/"
+
+ktree (ns=n) rig { root: <mount.mount_origin>
+    body mount { frame mount_origin { } }
+    body camera {
+        frame camera_origin { }
+        frame bracket {
+            pose bracket_in_mount { wrt: <mount.mount_origin> STATED }
+            pose bracket_in_camera { wrt: <camera.camera_origin> STATED }
+        }
+        frame lens { pose lens_in_camera { wrt: <camera.camera_origin> STATED } }
+        frame filter { pose filter_in_lens { wrt: <camera.lens> STATED } }
+    }
+    body flash {
+        frame flash_origin { pose flash_in_lens { wrt: <camera.lens> STATED } }
+        frame tag { }
+    }
+    body light { frame light_origin { pose light_in_filter { wrt: <camera.filter> STATED } } }
+    body door { frame door_origin { } }
+    joints {
+        fixed camera_on_mount { parent: <mount.mount_origin> child: <camera.bracket> }
+        fixed flash_on_camera { parent: <camera.lens> child: <flash.flash_origin> }
+        fixed light_on_camera { parent: <camera.filter> child: <light.light_origin> }
+        revolute hinge { parent: <mount.mount_origin>.z child: <door.door_origin>.z
+            polarity: PositivePolarity }
+    }
+}
+
+scene inst (ns=n) sx {
+    scene: <s>
+    kgraph (ns=n) g { anchor: <world.root> tree <rig>
+        body world {
+            frame root { pose root_in_lens { wrt: <rig.camera.lens> STATED } }
+            frame shelf {
+                pose shelf_in_root { wrt: <world.root> STATED }
+                pose shelf_in_tag { wrt: <rig.flash.tag> STATED }
+            }
+            frame hook { pose hook_in_shelf { wrt: <world.shelf> STATED } }
+        }
+        body wall { frame wall_origin { pose wall_in_mount { wrt: <rig.mount.mount_origin> STATED } } }
+        body knob { frame knob_origin { pose knob_in_door { wrt: <rig.door.door_origin> STATED } } }
+    }
+}
+""".replace("STATED", STATED)
+BRACKET_IN_MOUNT = "rig/camera/bracket/bracket_in_mount"
+BRACKET_IN_CAMERA = "rig/camera/bracket/bracket_in_camera"
+LENS_IN_CAMERA = "rig/camera/lens/lens_in_camera"
+FLASH_IN_LENS = "rig/flash/flash_origin/flash_in_lens"
+CAMERA_POSES = [FLASH_IN_LENS, LENS_IN_CAMERA, BRACKET_IN_CAMERA, BRACKET_IN_MOUNT]
+
+
+@pytest.mark.parametrize(
+    ("frame", "anchor", "unsampled", "required"),
+    [
+        pytest.param("rig/camera/lens", "rig/camera/lens", CAMERA_POSES, [], id="same frame"),
+        pytest.param("rig/camera/filter", "rig/camera/lens", CAMERA_POSES, [], id="same body"),
+        pytest.param(
+            "rig/flash/flash_origin",
+            "rig/light/light_origin",
+            [LENS_IN_CAMERA, BRACKET_IN_CAMERA, BRACKET_IN_MOUNT],
+            [],
+            id="sibling bodies",
+        ),
+        pytest.param(
+            "rig/flash/flash_origin",
+            "rig/mount/mount_origin",
+            CAMERA_POSES,
+            CAMERA_POSES,
+            id="up to the root",
+        ),
+        pytest.param(
+            "rig/mount/mount_origin",
+            "rig/flash/flash_origin",
+            CAMERA_POSES,
+            CAMERA_POSES[::-1],
+            id="down from the root",
+        ),
+        pytest.param(
+            "g/world/hook", "g/world/shelf", ["g/world/shelf/shelf_in_root"], [], id="free body"
+        ),
+        pytest.param(
+            "rig/light/light_origin", "g/world/root", CAMERA_POSES, [], id="non-root placement"
+        ),
+        pytest.param(
+            "rig/mount/mount_origin",
+            "g/world/root",
+            CAMERA_POSES,
+            [BRACKET_IN_MOUNT, BRACKET_IN_CAMERA, LENS_IN_CAMERA],
+            id="root through a non-root placement",
+        ),
+        pytest.param(
+            "rig/camera/bracket",
+            "g/wall/wall_origin",
+            CAMERA_POSES,
+            [BRACKET_IN_MOUNT],
+            id="root placement",
+        ),
+        pytest.param("rig/door/door_origin", "g/world/root", [], None, id="moving frame"),
+        pytest.param("rig/mount/mount_origin", "g/knob/knob_origin", [], None, id="moving anchor"),
+    ],
+)
+def test_pose_resolution_requires_only_coordinates_on_selected_path(
+    tmp_path, frame, anchor, unsampled, required
+):
+    graph, complete = _graph(tmp_path, scenex=RIG), _graph(tmp_path, scenex=RIG)
+    frame, anchor = URIRef(f"{NS}{frame}"), URIRef(f"{NS}{anchor}")
+    graph.set((URIRef(f"{NS}g"), URI_KC_EXT_PRED_ANCHOR, anchor))
+    for pose in unsampled:
+        _drop_values(graph, f"{NS}{pose}-position-coord", XYZ)
+    [kgraph] = kinematic_graphs(graph)
+
+    if required is None:
+        assert kgraph.pose_in_anchor(frame) is None
+        return
+    if required:
+        coords = kgraph.pose_in_anchor(frame)
+        assert [coord.relation.id for coord in coords] == [URIRef(f"{NS}{p}") for p in required]
+        for coord in coords:
+            values = get_coord_vectorxyz(coord.position_coord, complete)
+            set_coord_vectorxyz(coord.position_coord, values, graph)
+            kgraph.sampled_coords.pop(coord.id, None)
+    expected = get_transform_between_frames(frame, anchor, complete, reverse=True)
+    assert np.allclose(kgraph.pose_in_anchor(frame).as_matrix(), expected.as_matrix())
+
+
+def test_kdl_rejects_unsampled_fixed_joint_transform(tmp_path):
+    graph = _graph(tmp_path, scenex=RIG)
+    _drop_values(graph, f"{NS}{BRACKET_IN_MOUNT}-position-coord", XYZ)
+    with pytest.raises(ConstraintViolation, match="Cannot generate a KDL segment for joint"):
+        build_kdl_trees(graph, kinematic_trees(graph), [])
+
+
+def test_moving_joint_pose_does_not_define_rigid_placement(tmp_path):
+    """Verify that a pose at a specific joint position does not define a constant relative transformation."""
+    home = (
+        "{ wrt: <base.%s> xyz: (0, 0.3, 0.6) m orientation: euler { angles: (0, 0, 0) unit: rad } }"
+    )
+    scenex = (
+        SCENEX.format(kind="mjcf")
+        .replace("frame link1_origin { }", f"frame link1_origin {{ pose p {home % 'j1_anchor'} }}")
+        .replace(
+            "frame tcp {",
+            f"frame probe {{ pose p {home % 'base_origin'} }}\n"
+            f"frame tcp {{ pose p {home % 'base_origin'}",
+        )
+    )
+    graph = _graph(tmp_path, scenex=scenex)
+    [kgraph] = kinematic_graphs(graph)
+    for name in ("link1_origin", "tcp", "probe"):
+        assert kgraph.pose_in_anchor(URIRef(f"{NS}arm/link1/{name}")) is None
+
+    link1 = kgraph.trees[0].bodies[URIRef(f"{NS}arm/link1")]
+    with pytest.raises(ConstraintViolation, match="No pose path from frame"):
+        link1.pose_of(URIRef(f"{NS}arm/link1/probe"), graph)
+    [tree] = build_kdl_trees(
+        graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
+    )
+    names = {segment["name"] for segment in tree["segments"]}
+    assert "arm/link1/tcp" in names and "arm/link1/probe" not in names

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from itertools import pairwise
 
@@ -25,17 +25,20 @@ from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import ModelBase
 from rdf_utils.models.geom_coord import (
     PoseCoordModel,
-    get_coord_vectorxyz,
-    get_orientation_coord_vals,
-    get_pose_coord_vals,
+    compose_pose_coords,
+    get_pose_coords,
     get_translation_between_points,
-    select_coords,
+    is_sampled,
 )
-from rdf_utils.models.geom_rel import FrameModel, PoseModel, relation_neighbors
+from rdf_utils.models.geom_rel import (
+    FrameModel,
+    PoseModel,
+    find_relation_path,
+    relation_neighbors,
+)
 from rdf_utils.models.vocab import (
     URI_ACT_PRED_JOINT,
     URI_ACT_PRED_ROTOR_INERTIA,
-    URI_DISTRIB_TYPE_SAMPLED_QUANTITY,
     URI_DYN_PRED_ABOUT,
     URI_DYN_PRED_IXX,
     URI_DYN_PRED_IXY,
@@ -62,6 +65,7 @@ from rdf_utils.models.vocab import (
     URI_KC_EXT_PRED_OF_JOINT,
     URI_KC_EXT_PRED_ROOT,
     URI_KC_EXT_PRED_TIP,
+    URI_KC_EXT_TYPE_FIXED_JOINT,
     URI_KC_PRED_BETWEEN_ATTACHMENTS,
     URI_KC_PRED_COMMON_AXIS,
     URI_KC_PRED_JOINTS,
@@ -135,6 +139,81 @@ def root_frame_of(node: URIRef, graph: Graph) -> FrameModel:
     return FrameModel(frame_id=frame, graph=graph)
 
 
+def poses_between(frames: Collection[URIRef], graph: Graph) -> set[URIRef]:
+    """Return pose relations whose endpoints belong to the given set of frames."""
+    return {
+        pose
+        for frame in frames
+        for wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
+        if wrt in frames
+    }
+
+
+def index_pose_coords(
+    poses: set[URIRef], graph: Graph
+) -> tuple[dict[URIRef, PoseCoordModel], dict[URIRef, bool]]:
+    """Index selected pose coordinates and their sampling status.
+
+    Poses without exactly one valid selected coordinate are omitted.
+    Their coordinates are validated when the poses occur in a queried path.
+
+    After sampling or resetting coordinate values, the caller must
+    invalidate the corresponding entry using sampled_coords.pop(coord.id, None).
+    """
+    pose_coords = {}
+    sampled_coords = {}
+    for pose in poses:
+        try:
+            [(_, [coord])] = get_pose_coords(graph, [PoseModel(pose, graph)])
+            sampled_coords[coord.id] = is_sampled(coord, graph)
+        except (ConstraintViolation, TypeError, ValueError):
+            continue
+        pose_coords[pose] = coord
+    return pose_coords, sampled_coords
+
+
+def resolve_pose(
+    of_frame: URIRef,
+    wrt_frame: URIRef,
+    graph: Graph,
+    relations: set[URIRef],
+    pose_coords: dict[URIRef, PoseCoordModel],
+    sampled_coords: dict[URIRef, bool],
+) -> RigidTransform | list[PoseCoordModel] | None:
+    """Resolve the pose between two frames using the permitted pose relations.
+
+    Reuse indexed coordinate models and sampling statuses. Read coordinate
+    models and sampling statuses from the graph only if they are not indexed.
+
+    Returns:
+        The composed rigid transformation, a list of unsampled pose
+        coordinates in path order, or None if no pose path exists.
+
+    Raises:
+        ConstraintViolation: if a pose on the path does not have exactly
+            one selected coordinate.
+    """
+    path = find_relation_path(
+        of_frame, wrt_frame, URI_GEOM_TYPE_POSE, graph, reverse=True, relations=relations
+    )
+    if path is None:
+        return None
+    missing = [PoseModel(pose, graph) for pose in path if pose not in pose_coords]
+    for pose, selected in get_pose_coords(graph, missing):
+        if len(selected) != 1:
+            raise ConstraintViolation(
+                "geometry",
+                f"Pose '{pose.id}' requires exactly one selected coordinate, found {len(selected)}",
+            )
+        pose_coords[pose.id] = selected[0]
+    coords = [pose_coords[pose] for pose in path]
+    for coord in coords:
+        if coord.id not in sampled_coords:
+            sampled_coords[coord.id] = is_sampled(coord, graph)
+    unsampled = [coord for coord in coords if not sampled_coords[coord.id]]
+    return unsampled or compose_pose_coords(of_frame, coords, graph)
+
+
 @dataclass
 class MassProperties:
     """What a body weighs, in the body's own frame.
@@ -206,90 +285,24 @@ class InertiaModel(ModelBase):
         )
 
 
-def undrawn_coords(relation: PoseModel, *, graph: Graph, **kwargs: object) -> list[URIRef]:
-    """The pose's coordinates whose position or orientation is a SampledQuantity not drawn yet.
-    A `coord_policy` for rdf-utils `select_coords`."""
-    undrawn = []
-    for coord_id in relation.coordinate_ids:
-        coord = PoseCoordModel(coord_id=coord_id, graph=graph, pose=relation)
-        if (
-            URI_DISTRIB_TYPE_SAMPLED_QUANTITY in coord.position_coord.types
-            and get_coord_vectorxyz(coord.position_coord, graph) is None
-        ) or (
-            URI_DISTRIB_TYPE_SAMPLED_QUANTITY in coord.orientation_coord.types
-            and get_orientation_coord_vals(coord.orientation_coord, graph) is None
-        ):
-            undrawn.append(coord_id)
-    return undrawn
-
-
-def pose_transform(pose: PoseModel, graph: Graph) -> RigidTransform | PoseCoordModel:
-    """The pose as a transform, or its coordinate if that has a sampled value not drawn yet.
-
-    A pose with no sampled value left to draw must have exactly one coordinate.
-    """
-    undrawn = select_coords(pose, graph, undrawn_coords)
-    if undrawn:
-        return PoseCoordModel(coord_id=undrawn[0], graph=graph, pose=pose)
-    coords = select_coords(pose, graph)
-    if len(coords) != 1:
-        raise ConstraintViolation(
-            "kinematics", f"pose '{pose.id}' must have one coordinate, found {len(coords)}"
-        )
-    return get_pose_coord_vals(PoseCoordModel(coord_id=coords[0], graph=graph, pose=pose), graph)
-
-
-def frame_poses_of(
-    body: RigidBodyModel, graph: Graph
-) -> dict[URIRef, RigidTransform | PoseCoordModel]:
-    """The pose of each frame of the body relative to its root frame, composed pose by pose from
-    the root. A frame whose pose has a sampled value not drawn yet maps to that pose's
-    coordinate."""
-    poses_at: dict[URIRef, list[PoseModel]] = {}
-    for frame in body.frames:
-        for wrt, pose_id in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False):
-            if wrt in body.frames:
-                pose = PoseModel(pose_id=pose_id, graph=graph)
-                poses_at.setdefault(frame, []).append(pose)
-                poses_at.setdefault(wrt, []).append(pose)
-
-    poses: dict[URIRef, RigidTransform | PoseCoordModel] = {
-        body.root_frame.id: RigidTransform.identity()
-    }
-    pending = [body.root_frame.id]
-    while pending:
-        parent = pending.pop()
-        for pose in poses_at.get(parent, []):
-            frame = pose.of_id if pose.wrt_id == parent else pose.wrt_id
-            if frame in poses:
-                continue
-            if isinstance(poses[parent], PoseCoordModel):
-                raise ConstraintViolation(
-                    "kinematics",
-                    f"frame '{frame}' is placed relative to frame '{parent}', whose sampled "
-                    "pose is not drawn yet. Place it relative to the root frame or a frame "
-                    "with no sampled pose.",
-                )
-            value = pose_transform(pose, graph)
-            if isinstance(value, PoseCoordModel):
-                poses[frame] = value
-            else:
-                poses[frame] = poses[parent] * (value if pose.of_id == frame else value.inv())
-            pending.append(frame)
-    return poses
-
-
 class RigidBodyModel(ModelBase):
-    """A rigid body: its frames, its root frame, the shapes attached to its frames, its inertia,
-    and the pose of each frame relative to the root frame."""
+    """A rigid body with its frames, root frame, attached shapes and inertia."""
 
     frames: set[URIRef]
     root_frame: FrameModel
+    poses: set[URIRef]
+    pose_coords: dict[URIRef, PoseCoordModel]
+    sampled_coords: dict[URIRef, bool]
     shapes: list[ShapeModel]
     inertia: InertiaModel | None
-    frame_poses: dict[URIRef, RigidTransform | PoseCoordModel]
 
-    def __init__(self, body_id: URIRef, graph: Graph) -> None:
+    def __init__(
+        self,
+        body_id: URIRef,
+        graph: Graph,
+        pose_coords: dict[URIRef, PoseCoordModel] | None = None,
+        sampled_coords: dict[URIRef, bool] | None = None,
+    ) -> None:
         super().__init__(node_id=body_id, graph=graph)
         if URI_GEOM_TYPE_RIGID_BODY not in self.types:
             raise TypeError(f"{self} is not a RigidBody")
@@ -300,6 +313,11 @@ class RigidBodyModel(ModelBase):
             raise ConstraintViolation(
                 "kinematics", f"{self} is rooted at '{self.root_frame.id}', which is not its frame"
             )
+        self.poses = poses_between(self.frames, graph)
+        if pose_coords is None or sampled_coords is None:
+            pose_coords, sampled_coords = index_pose_coords(self.poses, graph)
+        self.pose_coords = pose_coords
+        self.sampled_coords = sampled_coords
 
         self.shapes = []
         for frame in self.frames:
@@ -312,27 +330,40 @@ class RigidBodyModel(ModelBase):
         if len(inertia) > 1:
             raise ConstraintViolation("dynamics", f"{self} has {len(inertia)} inertias")
         self.inertia = InertiaModel(inertia.pop(), graph) if inertia else None
-        self.frame_poses = frame_poses_of(self, graph)
 
-    def pose_of(self, frame: URIRef) -> RigidTransform:
-        """Where one of the body's frames sits on it.
+    def resolve_pose_of(
+        self, frame: URIRef, wrt_frame: URIRef, graph: Graph
+    ) -> RigidTransform | list[PoseCoordModel]:
+        """Resolve the pose of a body frame relative to another frame of the same body.
 
-        The root frame is where the body is, so it needs no pose. Any other frame is
-        somewhere, and a scene that does not say where cannot be placed -- report it,
-        rather than assume the two coincide.
+        Return the rigid transformation or the unsampled pose coordinates
+        in path order. Only intra-body pose relations are considered.
+
+        Raise ConstraintViolation if no pose path exists.
         """
-        pose = self.frame_poses.get(frame)
+        pose = resolve_pose(
+            frame, wrt_frame, graph, self.poses, self.pose_coords, self.sampled_coords
+        )
         if pose is None:
             raise ConstraintViolation(
                 "kinematics",
-                f"no pose places frame '{frame}' on body '{self.id}': a frame other than "
-                f"the body's root needs a pose leading to it",
+                f"No pose path from frame '{frame}' to frame '{wrt_frame}' in body '{self.id}'",
             )
-        if isinstance(pose, PoseCoordModel):
+        return pose
+
+    def pose_of(self, frame: URIRef, graph: Graph) -> RigidTransform:
+        """Return the rigid transformation of a frame relative to the body's root frame.
+
+        Raise ConstraintViolation if no intra-body pose path exists or
+        the path contains unsampled coordinates.
+        """
+        pose = self.resolve_pose_of(frame, self.root_frame.id, graph)
+        if isinstance(pose, list):
+            coord_ids = ", ".join(f"'{coord.id}'" for coord in pose)
             raise ConstraintViolation(
                 "kinematics",
-                f"frame '{frame}' on body '{self.id}' is placed by the coordinate '{pose.id}', "
-                "which has no value yet",
+                f"The pose of frame '{frame}' relative to body '{self.id}' "
+                f"requires sampling of the following pose coordinates: {coord_ids}",
             )
         return pose
 
@@ -345,7 +376,7 @@ class RigidBodyModel(ModelBase):
         stated = self.inertia
         if stated is not None and stated.mass is not None and stated.tensor is not None:
             # The inertia is stated about its frame; a solver wants it about the body's.
-            in_body = self.pose_of(stated.inertial_frame.id)
+            in_body = self.pose_of(stated.inertial_frame.id, graph)
             rotation = in_body.rotation.as_matrix()
             return MassProperties(
                 mass=stated.mass,
@@ -378,6 +409,7 @@ class JointModel(ModelBase):
 
     frames: tuple[URIRef, ...]
     bodies: tuple[URIRef, ...]
+    poses: set[URIRef]
 
     def __init__(self, joint_id: URIRef, graph: Graph) -> None:
         super().__init__(node_id=joint_id, graph=graph)
@@ -390,6 +422,7 @@ class JointModel(ModelBase):
                 "kinematics", f"{self} holds {len(self.frames)} attachments, and a joint holds two"
             )
         self.bodies = tuple(body_of_frame(frame, graph) for frame in self.frames)
+        self.poses = poses_between(self.frames, graph)
 
     def other_body(self, body: URIRef) -> URIRef:
         """The body across the joint from this one."""
@@ -483,10 +516,17 @@ def _axis_of_vector(vector: URIRef, graph: Graph) -> tuple[URIRef, str]:
 
 
 def joint_model(joint_id: URIRef, graph: Graph) -> JointModel:
-    """The joint, as whichever kind of joint the graph types it."""
+    """Create a fixed or revolute joint model according to its RDF type.
+
+    Raise ConstraintViolation if neither supported joint type is specified.
+    """
     if (joint_id, RDF.type, URI_KC_TYPE_REVOLUTE_JOINT) in graph:
         return RevoluteJointModel(joint_id=joint_id, graph=graph)
-    return JointModel(joint_id=joint_id, graph=graph)
+    if (joint_id, RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT) in graph:
+        return JointModel(joint_id=joint_id, graph=graph)
+    raise ConstraintViolation(
+        "kinematics", f"Joint '{joint_id}' must be typed as FixedJoint or RevoluteJoint"
+    )
 
 
 class KinematicChainModel(ModelBase):
@@ -530,6 +570,15 @@ class _KinematicIndex:
             KinematicChainModel(chain_id, graph)
             for chain_id in sorted(uris(graph.subjects(RDF.type, URI_KC_TYPE_SERIAL)), key=str)
         ]
+
+        self.joint_poses = {
+            pose: not isinstance(joint, RevoluteJointModel)
+            for joint in self.joints.values()
+            for pose in joint.poses
+        }
+        self.pose_coords, self.sampled_coords = index_pose_coords(
+            uris(graph.subjects(RDF.type, URI_GEOM_TYPE_POSE)), graph
+        )
 
         self.joints_by_body: dict[URIRef, set[URIRef]] = {}
         for joint in self.joints.values():
@@ -631,7 +680,9 @@ def _expand_component(
     """Direct one component by walking outwards from its root."""
     component = _ExpandedComponent(
         root_body=root_body,
-        bodies={root_body: RigidBodyModel(root_body, graph)},
+        bodies={
+            root_body: RigidBodyModel(root_body, graph, index.pose_coords, index.sampled_coords)
+        },
         parent_by_body={},
         parent_joint_by_body={},
         defining_tree_by_body={root_body: index.defining_tree(root_body, declaring_tree=None)},
@@ -670,7 +721,9 @@ def _expand_component(
 
             declaring_tree = active_joints[joint_id]
             claimed_bodies.add(child)
-            component.bodies[child] = RigidBodyModel(child, graph)
+            component.bodies[child] = RigidBodyModel(
+                child, graph, index.pose_coords, index.sampled_coords
+            )
             component.parent_by_body[child] = body
             component.parent_joint_by_body[child] = joint_id
             component.defining_tree_by_body[child] = index.defining_tree(child, declaring_tree)
@@ -865,6 +918,9 @@ class KinematicTreeModel(ModelBase):
     chains: tuple[KinematicChainModel, ...]
     chain_paths: dict[URIRef, tuple[URIRef, ...]]
     composed_trees: dict[URIRef, ComposedTree]
+    pose_coords: dict[URIRef, PoseCoordModel]
+    joint_poses: dict[URIRef, bool]
+    sampled_coords: dict[URIRef, bool]
 
     def __init__(
         self,
@@ -876,6 +932,10 @@ class KinematicTreeModel(ModelBase):
         super().__init__(node_id=tree_id, graph=graph)
         if not self.types & {URI_GEOM_TYPE_KTREE, URI_GEOM_TYPE_KGRAPH}:
             raise TypeError(f"{self} is not a KinematicTree")
+
+        self.pose_coords = index.pose_coords
+        self.joint_poses = index.joint_poses
+        self.sampled_coords = index.sampled_coords
 
         self.root = component.root_body
         # Off the root body: a graph rooted at several bodies states no one frame.
@@ -908,34 +968,25 @@ class KinematicTreeModel(ModelBase):
         """Whether the tree holds the element, directly or through the trees it composes."""
         return element == tree or any(holding.id == tree for holding in self.trees_holding(element))
 
-    def joint_pose(self, joint_id: URIRef, graph: Graph) -> RigidTransform:
-        """The pose of the joint's child body on its parent body, with the joint at zero."""
+    def joint_pose(self, joint_id: URIRef, graph: Graph) -> RigidTransform | list[PoseCoordModel]:
+        """Resolve the child body's pose relative to the parent body at zero joint position.
+
+        Return the rigid transformation or the unsampled pose coordinates
+        in path order from the child body's root frame to the parent body's
+        root frame.
+        """
         joint = self.joints[joint_id]
         child = self.joint_child[joint_id]
         parent = self.parent[child]
         parent_frame, child_frame = joint.frame_on(parent), joint.frame_on(child)
         across = RigidTransform.identity()
         if not isinstance(joint, RevoluteJointModel):
-            # A fixed joint holds its frames at the pose between them, coincident only without one.
-            poses_of_child = relation_neighbors(
-                child_frame, URI_GEOM_TYPE_POSE, graph, reverse=False
+            # Assume coincident attachment frames if no direct pose is specified.
+            posed = resolve_pose(
+                child_frame, parent_frame, graph, joint.poses, self.pose_coords, self.sampled_coords
             )
-            poses_wrt_child = relation_neighbors(
-                child_frame, URI_GEOM_TYPE_POSE, graph, reverse=True
-            )
-            for neighbour, pose_id in poses_of_child + poses_wrt_child:
-                if neighbour != parent_frame:
-                    continue
-                pose = PoseModel(pose_id=pose_id, graph=graph)
-                value = pose_transform(pose, graph)
-                if isinstance(value, PoseCoordModel):
-                    raise ConstraintViolation(
-                        "kinematics",
-                        f"fixed joint '{joint.id}' holds its frames at the pose '{pose.id}', "
-                        "whose sampled value is not drawn yet",
-                    )
-                across = value if pose.of_id == child_frame else value.inv()
-                break
+            if posed is not None:
+                across = posed
         elif joint.offset is not None:
             offset = get_translation_between_points(
                 FrameModel(child_frame, graph).origin, FrameModel(parent_frame, graph).origin, graph
@@ -945,28 +996,76 @@ class KinematicTreeModel(ModelBase):
                     "kinematics", f"joint '{joint.id}' has an offset with no coordinates"
                 )
             across = RigidTransform.from_translation(offset)
-        return (
-            self.bodies[parent].pose_of(parent_frame)
-            * across
-            * self.bodies[child].pose_of(child_frame).inv()
-        )
+        parent_body, child_body = self.bodies[parent], self.bodies[child]
+        on_parent = parent_body.resolve_pose_of(parent_frame, parent_body.root_frame.id, graph)
+        on_child = child_body.resolve_pose_of(child_frame, child_body.root_frame.id, graph)
+        unsampled = on_child[::-1] if isinstance(on_child, list) else []
+        for pose in (across, on_parent):
+            if isinstance(pose, list):
+                unsampled.extend(pose)
+        return unsampled or on_parent * across * on_child.inv()
 
     def pose_through_fixed_joints(
         self, of_frame: URIRef, wrt_frame: URIRef, graph: Graph
-    ) -> RigidTransform | None:
-        """The pose between two frames of the tree, or None if a moving joint is between them."""
-        poses_in_topmost_body = []
+    ) -> RigidTransform | list[PoseCoordModel] | None:
+        """Resolve the pose between two frames connected through fixed joints.
+
+        Find the nearest common ancestor body reachable from both frames
+        through fixed joints. Compose transformations directly between joint
+        attachment frames without traversing joints above the common ancestor.
+
+        Returns:
+            The rigid transformation, a list of unsampled pose coordinates
+            in path order, or None if the frames are not connected through
+            fixed joints.
+        """
+        if of_frame == wrt_frame:
+            return RigidTransform.identity()
+        fixed_ancestors = []
         for frame in (of_frame, wrt_frame):
             body = body_of_frame(frame, graph)
-            pose = self.bodies[body].pose_of(frame)
+            bodies = [body]
             while body in self.parent_joint and not isinstance(
                 self.joints[self.parent_joint[body]], RevoluteJointModel
             ):
-                pose = self.joint_pose(self.parent_joint[body], graph) * pose
                 body = self.parent[body]
-            poses_in_topmost_body.append((body, pose))
-        (of_topmost_body, of_pose), (wrt_topmost_body, wrt_pose) = poses_in_topmost_body
-        return wrt_pose.inv() * of_pose if of_topmost_body == wrt_topmost_body else None
+                bodies.append(body)
+            fixed_ancestors.append(bodies)
+        of_bodies, wrt_bodies = fixed_ancestors
+        common = next((body for body in of_bodies if body in wrt_bodies), None)
+        if common is None:
+            return None
+
+        poses_on_common = []
+        for frame, bodies in ((of_frame, of_bodies), (wrt_frame, wrt_bodies)):
+            pose, unsampled = RigidTransform.identity(), []
+            for body in bodies[: bodies.index(common)]:
+                joint = self.joints[self.parent_joint[body]]
+                child_frame, parent_frame = joint.frame_on(body), joint.frame_on(self.parent[body])
+                on_body = self.bodies[body].resolve_pose_of(frame, child_frame, graph)
+                # Assume coincident attachment frames if no direct pose is specified.
+                across = resolve_pose(
+                    child_frame,
+                    parent_frame,
+                    graph,
+                    joint.poses,
+                    self.pose_coords,
+                    self.sampled_coords,
+                )
+                for step in (on_body, across):
+                    if isinstance(step, list):
+                        unsampled.extend(step)
+                    elif step is not None:
+                        pose = step * pose
+                frame = parent_frame
+            poses_on_common.append((frame, pose, unsampled))
+        (of_attachment, of_pose, of_unsampled), (wrt_attachment, wrt_pose, wrt_unsampled) = (
+            poses_on_common
+        )
+        on_common = self.bodies[common].resolve_pose_of(of_attachment, wrt_attachment, graph)
+        if isinstance(on_common, list):
+            of_unsampled.extend(on_common)
+        return of_unsampled + wrt_unsampled[::-1] or wrt_pose.inv() * on_common * of_pose
 
 
 def kinematic_trees(graph: Graph) -> list[KinematicTreeModel]:
@@ -1020,6 +1119,9 @@ class KinematicGraphModel(ModelBase):
     trees_under_graph: tuple[ComposedTree, ...]
     anchor: FrameModel
     tree_of: dict[URIRef, KinematicTreeModel]
+    pose_coords: dict[URIRef, PoseCoordModel]
+    joint_poses: dict[URIRef, bool]
+    sampled_coords: dict[URIRef, bool]
     graph: Graph
 
     def __init__(
@@ -1046,9 +1148,14 @@ class KinematicGraphModel(ModelBase):
         self.trees = tuple(tree for tree in built if tree.root in roots)
         self.tree_of = {body: tree for tree in self.trees for body in tree.bodies}
 
-        # a jointed body belongs to its tree; the rest are placed, not articulated
+        index = built[0] if built else _KinematicIndex(graph)
+        self.pose_coords = index.pose_coords
+        self.joint_poses = index.joint_poses
+        self.sampled_coords = index.sampled_coords
+
+        # Index bodies that are not attached through joints separately.
         self.free_bodies = {
-            body: RigidBodyModel(body, graph)
+            body: RigidBodyModel(body, graph, self.pose_coords, self.sampled_coords)
             for body in sorted(roots, key=str)
             if not is_attached(body, graph)
         }
@@ -1064,12 +1171,21 @@ class KinematicGraphModel(ModelBase):
 
     def pose_in_anchor(
         self, frame: URIRef, *, roots_being_placed: frozenset[URIRef] = frozenset()
-    ) -> RigidTransform | PoseCoordModel | None:
-        """The frame's pose in the anchor, or None if a moving joint or nothing places it.
+    ) -> RigidTransform | list[PoseCoordModel] | None:
+        """Resolve the pose of a frame relative to the graph's anchor frame.
 
-        Walks from the frame to its body's root frame, then across one pose at a time to frames
-        on other bodies. When the pose placing the frame has a sampled value not drawn yet,
-        returns that pose's coordinate.
+        Use intra-body pose relations, fixed joints and inter-body placement
+        relations. For inter-body placements, resolve the transformation directly
+        to the placement frame rather than through the body's root frame.
+        Prefer fully sampled inter-body placement paths.
+
+        Returns:
+            The rigid transformation, a list of unsampled pose coordinates
+            required by the selected path, or None if no supported placement
+            path exists.
+
+        After sampling or resetting coordinate values, the caller must
+        invalidate each corresponding entry using sampled_coords.pop(coord.id, None).
         """
         graph, anchor = self.graph, self.anchor.id
         if frame == anchor:
@@ -1082,43 +1198,82 @@ class KinematicGraphModel(ModelBase):
         if model is None:
             return None
 
-        on_body = model.frame_poses.get(frame)
-        if isinstance(on_body, PoseCoordModel):
-            return on_body
-        if on_body is None:
-            root_frame, in_root = frame, RigidTransform.identity()
-        elif tree is not None and body_of_frame(anchor, graph) in tree.bodies:
-            return tree.pose_through_fixed_joints(frame, anchor, graph)
-        elif tree is not None:
-            root_frame = tree.root_frame.id
-            in_root = tree.pose_through_fixed_joints(frame, root_frame, graph)
-            if in_root is None:
-                return None
-        else:
-            anchor_on_body = model.frame_poses.get(anchor)
-            if isinstance(anchor_on_body, RigidTransform):
-                return anchor_on_body.inv() * on_body
-            root_frame, in_root = model.root_frame.id, on_body
-        if root_frame in roots_being_placed:
-            return None
-
-        poses_of_root = relation_neighbors(root_frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
-        poses_wrt_root = relation_neighbors(root_frame, URI_GEOM_TYPE_POSE, graph, reverse=True)
-        for neighbour, pose_id in poses_of_root + poses_wrt_root:
-            pose = PoseModel(pose_id=pose_id, graph=graph)
-            root_is_of = pose.of_id == root_frame
-            value = pose_transform(pose, graph)
-            if isinstance(value, PoseCoordModel):
-                if not root_is_of:
-                    continue
-                return value if frame == root_frame else None
-            neighbour_in_anchor = self.pose_in_anchor(
-                neighbour, roots_being_placed=roots_being_placed | {root_frame}
+        reference, bodies = model.root_frame.id, [model]
+        if tree is not None:
+            bodies = tree.bodies.values()
+            reference = (
+                anchor if body_of_frame(anchor, graph) in tree.bodies else tree.root_frame.id
             )
-            if isinstance(neighbour_in_anchor, RigidTransform):
-                root_in_neighbour = value if root_is_of else value.inv()
-                return neighbour_in_anchor * root_in_neighbour * in_root
-        return None
+            body_in_reference = tree.pose_through_fixed_joints(
+                model.root_frame.id, reference, graph
+            )
+            if body_in_reference is None:
+                return None
+
+        on_body = resolve_pose(
+            frame, model.root_frame.id, graph, model.poses, self.pose_coords, self.sampled_coords
+        )
+        if on_body is not None and tree is not None and reference == anchor:
+            return tree.pose_through_fixed_joints(frame, anchor, graph)
+        if anchor in model.frames:
+            in_anchor = resolve_pose(
+                frame, anchor, graph, model.poses, self.pose_coords, self.sampled_coords
+            )
+            if in_anchor is not None:
+                return in_anchor
+        # Consider only direct placement relations if no path to the body's root frame exists.
+        being_placed = frame if on_body is None else reference
+        if being_placed in roots_being_placed:
+            return None
+        placements = (
+            [(model, frame)]
+            if on_body is None
+            else [(body, placed) for body in bodies for placed in body.frames]
+        )
+        unsampled_placement = None
+        for placed_body, placed in placements:
+            poses_of = relation_neighbors(placed, URI_GEOM_TYPE_POSE, graph, reverse=False)
+            poses_wrt = relation_neighbors(placed, URI_GEOM_TYPE_POSE, graph, reverse=True)
+            for neighbour, pose in poses_of + poses_wrt:
+                # Exclude pose relations between moving-joint attachment frames.
+                if not self.joint_poses.get(pose, True):
+                    continue
+                if on_body is not None and pose in placed_body.poses:
+                    continue
+                neighbour_in_anchor = self.pose_in_anchor(
+                    neighbour, roots_being_placed=roots_being_placed | {being_placed}
+                )
+                if neighbour_in_anchor is None:
+                    continue
+                body_root, body_poses = placed_body.root_frame.id, placed_body.poses
+                in_placed = None
+                if placed_body is model:
+                    in_placed = resolve_pose(
+                        frame, placed, graph, body_poses, self.pose_coords, self.sampled_coords
+                    )
+                elif (
+                    find_relation_path(
+                        placed,
+                        body_root,
+                        URI_GEOM_TYPE_POSE,
+                        graph,
+                        reverse=True,
+                        relations=body_poses,
+                    )
+                    is not None
+                ):
+                    in_placed = tree.pose_through_fixed_joints(frame, placed, graph)
+                if in_placed is None:
+                    continue
+                placed_in_neighbour = resolve_pose(
+                    placed, neighbour, graph, {pose}, self.pose_coords, self.sampled_coords
+                )
+                steps = (in_placed, placed_in_neighbour, neighbour_in_anchor)
+                unsampled = [coord for step in steps if isinstance(step, list) for coord in step]
+                if not unsampled:
+                    return neighbour_in_anchor * placed_in_neighbour * in_placed
+                unsampled_placement = unsampled_placement or unsampled
+        return unsampled_placement
 
     def mount(self, body: URIRef) -> Mount | None:
         """The body's fixed parent joint, or None if it has none."""

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 from rdf_utils.constraints import ConstraintViolation
-from rdf_utils.models.geom_coord import PoseCoordModel, get_orientation_coord_vals
+from rdf_utils.models.geom_coord import get_orientation_coord_vals
 from rdf_utils.models.vocab import URI_EXEC_PRED_HAS_KINEMATICS
 from rdf_utils.naming import get_valid_var_name
 from rdflib import Graph, URIRef
 from rdflib.namespace import split_uri
+from scipy.spatial.transform import RigidTransform
 
 from scene_dsl.rdf_parser.kinematics import (
     KinematicGraphModel,
@@ -16,6 +17,7 @@ from scene_dsl.rdf_parser.kinematics import (
     RevoluteJointModel,
     RigidBodyModel,
     kinematic_graphs,
+    resolve_pose,
 )
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 
@@ -33,9 +35,20 @@ def _declared_name(tree: KinematicTreeModel, uri: URIRef) -> str:
 def _joint_data(
     tree: KinematicTreeModel, parent: URIRef, joint_id: URIRef, graph: Graph
 ) -> tuple[dict, dict]:
-    """The KDL joint and child segment pose for one directed graph joint."""
+    """Generate the KDL joint definition and child segment transformation.
+
+    Raise ConstraintViolation if the joint transformation requires sampling.
+    """
     joint = tree.joints[joint_id]
     transform = tree.joint_pose(joint_id, graph)
+    if isinstance(transform, list):
+        coord_ids = ", ".join(f"'{coord.id}'" for coord in transform)
+        raise ConstraintViolation(
+            "kinematics",
+            f"Cannot generate a KDL segment for joint '{joint_id}': "
+            f"the joint transformation requires sampling of the following "
+            f"pose coordinates: {coord_ids}",
+        )
     if not isinstance(joint, RevoluteJointModel):
         return {
             "name": _declared_name(tree, joint.id),
@@ -44,7 +57,7 @@ def _joint_data(
         }, transform
 
     parent_frame = joint.frame_on(parent)
-    parent_attachment = tree.bodies[parent].pose_of(parent_frame)
+    parent_attachment = tree.bodies[parent].pose_of(parent_frame, graph)
     axis = np.zeros(3)
     axis["xyz".index(joint.axis_on(parent_frame))] = 1.0
     return (
@@ -62,21 +75,30 @@ def _joint_data(
 def _body_frame_segments(
     body_name: str, model: RigidBodyModel, graph: Graph
 ) -> tuple[list[dict], dict[URIRef, str], list[dict]]:
-    """A fixed KDL leaf for every frame the scene places on one body, and the name each got.
+    """Generate KDL segments for the frames of a rigid body.
 
-    A frame is where something is, so the tree has to hold it: a solver reaches one by name
-    only if a segment stands for it. The body's root frame is where the body's own segment
-    already is, so it names that rather than a leaf of its own. A frame whose position holds
-    no numbers is returned unplaced instead, with the segment it would hang off.
+    Returns:
+        Fixed segments, a mapping from frame URIs to segment names,
+        and unplaced frames requiring position sampling.
     """
     names: dict[URIRef, str] = {model.root_frame.id: body_name}
     segments = []
-    sampled = {}
-    for frame, pose in model.frame_poses.items():
+    unsampled = {}
+    for frame in model.frames:
         if frame == model.root_frame.id:
             continue
-        if isinstance(pose, PoseCoordModel):
-            sampled[frame] = pose
+        pose = resolve_pose(
+            frame,
+            model.root_frame.id,
+            graph,
+            model.poses,
+            model.pose_coords,
+            model.sampled_coords,
+        )
+        if pose is None:
+            continue
+        if isinstance(pose, list):
+            unsampled[frame] = pose
             continue
         names[frame] = f"{body_name}/{split_uri(frame)[1]}"
         segments.append(
@@ -90,20 +112,44 @@ def _body_frame_segments(
             }
         )
     unplaced = []
-    for frame, pose_coord in sampled.items():
+    for frame, coords in unsampled.items():
+        if len(coords) > 1:
+            coord_ids = ", ".join(f"'{coord.id}'" for coord in coords)
+            raise ConstraintViolation(
+                "kinematics",
+                f"Cannot generate a KDL segment for frame '{frame}': "
+                f"the pose path contains multiple unsampled coordinates: {coord_ids}",
+            )
+        pose_coord = coords[0]
+        # The unplaced frame and the coordinate's of frame must have an identity relative transformation.
+        offset = resolve_pose(
+            frame,
+            pose_coord.relation.of_id,
+            graph,
+            model.poses - {pose_coord.relation.id},
+            model.pose_coords,
+            model.sampled_coords,
+        )
+        if not isinstance(offset, RigidTransform) or not np.allclose(offset.as_matrix(), np.eye(4)):
+            raise ConstraintViolation(
+                "kinematics",
+                f"Cannot generate a KDL segment for frame '{frame}' using coordinate "
+                f"'{pose_coord.id}': the unsampled pose must be traversed forward "
+                "and preceded only by an identity transformation",
+            )
         rotation = get_orientation_coord_vals(pose_coord.orientation_coord, graph)
         if rotation is None:
             raise ConstraintViolation(
                 "kinematics",
-                f"frame '{frame}' leaves its orientation to be sampled -- a KDL segment is fixed "
-                "when the tree is built, all but a position sampled at start",
+                f"Cannot generate a KDL segment for frame '{frame}': "
+                f"coordinate '{pose_coord.id}' requires orientation sampling",
             )
         wrt = pose_coord.relation.wrt_id
         if wrt not in names:
             raise ConstraintViolation(
                 "kinematics",
-                f"frame '{frame}' has no position and is posed against '{wrt}', which "
-                f"body '{model.id}' does not place: there is no segment to hang it off",
+                f"Cannot generate a KDL segment for frame '{frame}': "
+                f"reference frame '{wrt}' has no KDL segment on body '{model.id}'",
             )
         names[frame] = f"{body_name}/{split_uri(frame)[1]}"
         unplaced.append(

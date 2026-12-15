@@ -34,7 +34,7 @@ def _declared_name(tree: KinematicTreeModel, uri: URIRef) -> str:
 
 def _joint_data(
     tree: KinematicTreeModel, parent: URIRef, joint_id: URIRef, graph: Graph
-) -> tuple[dict, dict]:
+) -> tuple[dict, RigidTransform]:
     """Generate the KDL joint definition and child segment transformation.
 
     Raise ConstraintViolation if the joint transformation requires sampling.
@@ -58,7 +58,7 @@ def _joint_data(
 
     parent_frame = joint.frame_on(parent)
     parent_body = tree.bodies[parent]
-    parent_attachment = parent_body.resolve_pose_of(parent_frame, parent_body.root_frame.id, graph)
+    parent_attachment = parent_body.pose_between(parent_frame, parent_body.root_frame.id, graph)
     axis = np.zeros(3)
     axis["xyz".index(joint.axis_on(parent_frame))] = 1.0
     return (
@@ -76,19 +76,15 @@ def _joint_data(
 def _body_frame_segments(
     body_name: str, model: RigidBodyModel, graph: Graph
 ) -> tuple[list[dict], dict[URIRef, str], list[dict]]:
-    """A fixed KDL leaf for every frame the scene places on one body, and the name each got.
+    """Generate KDL segments for the frames of a rigid body.
 
-    A frame is where something is, so the tree has to hold it: a solver reaches one by name
-    only if a segment stands for it. The body's root frame is where the body's own segment
-    already is, so it names that rather than a leaf of its own. A frame whose position holds
-    no numbers is returned unplaced instead, with the segment it would hang off.
+    Return fixed segments, a mapping from frame URIs to segment names,
+    and unplaced frames requiring position sampling.
     """
     names: dict[URIRef, str] = {model.root_frame.id: body_name}
     segments = []
     unsampled = {}
-    for frame in model.frames:
-        if frame == model.root_frame.id:
-            continue
+    for frame in sorted(model.frames - {model.root_frame.id}, key=str):
         pose = resolve_pose(
             frame,
             model.root_frame.id,
@@ -143,15 +139,15 @@ def _body_frame_segments(
         if rotation is None:
             raise ConstraintViolation(
                 "kinematics",
-                f"frame '{frame}' leaves its orientation to be sampled -- a KDL segment is fixed "
-                "when the tree is built, all but a position sampled at start",
+                f"Cannot generate a KDL segment for frame '{frame}': "
+                f"coordinate '{pose_coord.id}' requires orientation sampling",
             )
         wrt = pose_coord.relation.wrt_id
         if wrt not in names:
             raise ConstraintViolation(
                 "kinematics",
-                f"frame '{frame}' has no position and is posed against '{wrt}', which "
-                f"body '{model.id}' does not place: there is no segment to hang it off",
+                f"Cannot generate a KDL segment for frame '{frame}': "
+                f"reference frame '{wrt}' has no KDL segment on body '{model.id}'",
             )
         names[frame] = f"{body_name}/{split_uri(frame)[1]}"
         unplaced.append(
@@ -282,7 +278,11 @@ def _placed_body_tree(kgraph: KinematicGraphModel, body: RigidBodyModel, graph: 
 def _owning_instance(
     tree: KinematicTreeModel, owners: list[SceneInstanceModel]
 ) -> SceneInstanceModel | None:
-    """The instance whose models give the tree's bodies their inertia; several only if they agree."""
+    """Select the scene instance providing the tree's mapped inertia.
+
+    Require all candidate instances to agree on the model resources
+    and entities used to obtain unstated body inertia.
+    """
     bodies_without_stated_inertia = [
         body
         for body in tree.topological_order[1:]
@@ -290,18 +290,27 @@ def _owning_instance(
         or stated.mass is None
         or stated.tensor is None
     ]
-    models_by_owner = {
-        tuple(
-            mapped.mapping.model_id if (mapped := owner.mapped_model(body, tree)) else None
-            for body in bodies_without_stated_inertia
-        )
-        for owner in owners
-    }
+    models_by_owner = set()
+    for owner in owners:
+        sources = []
+        for body in bodies_without_stated_inertia:
+            mapped = owner.mapped_model(body, tree)
+            if mapped is None:
+                sources.append(None)
+                continue
+
+            mapping = mapped.mapping
+            entity = split_uri(body)[1]
+            if mapping.target_id == body:
+                entity = mapping.entity or entity
+            sources.append((mapping.model_id, entity))
+
+        models_by_owner.add(tuple(sources))
     if len(models_by_owner) > 1:
         raise ConstraintViolation(
             "kinematics",
             f"scene instances {sorted(str(owner.id) for owner in owners)} map tree '{tree.id}' "
-            f"to different models -- its header holds one inertia per body",
+            f"to different model resources or entities -- its header holds one inertia per body",
         )
     return owners[0] if owners else None
 

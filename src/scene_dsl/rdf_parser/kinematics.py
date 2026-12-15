@@ -347,7 +347,8 @@ class RigidBodyModel(ModelBase):
         if pose is None:
             raise ConstraintViolation(
                 "kinematics",
-                f"No pose path from frame '{frame}' to frame '{wrt_frame}' in body '{self.id}'",
+                f"no pose places frame '{frame}' on body '{self.id}' relative to frame "
+                f"'{wrt_frame}': a frame other than the body's root needs a pose leading to it",
             )
         return pose
 
@@ -981,7 +982,7 @@ class KinematicTreeModel(ModelBase):
         parent_frame, child_frame = joint.frame_on(parent), joint.frame_on(child)
         across = RigidTransform.identity()
         if not isinstance(joint, RevoluteJointModel):
-            # Assume coincident attachment frames if no direct pose is specified.
+            # A fixed joint holds its frames at the pose between them, coincident only without one.
             posed = resolve_pose(
                 child_frame, parent_frame, graph, joint.poses, self.pose_coords, self.sampled_coords
             )
@@ -1153,7 +1154,7 @@ class KinematicGraphModel(ModelBase):
         self.joint_poses = index.joint_poses
         self.sampled_coords = index.sampled_coords
 
-        # Index bodies that are not attached through joints separately.
+        # a jointed body belongs to its tree; the rest are placed, not articulated
         self.free_bodies = {
             body: RigidBodyModel(body, graph, self.pose_coords, self.sampled_coords)
             for body in sorted(roots, key=str)

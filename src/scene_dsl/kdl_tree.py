@@ -75,11 +75,12 @@ def _joint_data(
 def _body_frame_segments(
     body_name: str, model: RigidBodyModel, graph: Graph
 ) -> tuple[list[dict], dict[URIRef, str], list[dict]]:
-    """Generate KDL segments for the frames of a rigid body.
+    """A fixed KDL leaf for every frame the scene places on one body, and the name each got.
 
-    Returns:
-        Fixed segments, a mapping from frame URIs to segment names,
-        and unplaced frames requiring position sampling.
+    A frame is where something is, so the tree has to hold it: a solver reaches one by name
+    only if a segment stands for it. The body's root frame is where the body's own segment
+    already is, so it names that rather than a leaf of its own. A frame whose position holds
+    no numbers is returned unplaced instead, with the segment it would hang off.
     """
     names: dict[URIRef, str] = {model.root_frame.id: body_name}
     segments = []
@@ -141,15 +142,15 @@ def _body_frame_segments(
         if rotation is None:
             raise ConstraintViolation(
                 "kinematics",
-                f"Cannot generate a KDL segment for frame '{frame}': "
-                f"coordinate '{pose_coord.id}' requires orientation sampling",
+                f"frame '{frame}' leaves its orientation to be sampled -- a KDL segment is fixed "
+                "when the tree is built, all but a position sampled at start",
             )
         wrt = pose_coord.relation.wrt_id
         if wrt not in names:
             raise ConstraintViolation(
                 "kinematics",
-                f"Cannot generate a KDL segment for frame '{frame}': "
-                f"reference frame '{wrt}' has no KDL segment on body '{model.id}'",
+                f"frame '{frame}' has no position and is posed against '{wrt}', which "
+                f"body '{model.id}' does not place: there is no segment to hang it off",
             )
         names[frame] = f"{body_name}/{split_uri(frame)[1]}"
         unplaced.append(

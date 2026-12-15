@@ -171,7 +171,7 @@ URDF = """<robot name="arm">
 
 
 def _graph(tmp_path: Path, kind: str = "mjcf", model: str = MJCF, scenex: str | None = None):
-    """Generate the RDF graph from the scene model."""
+    """The RDF the scene model emits."""
     write_example_scene(tmp_path)
     (tmp_path / "arm.model").write_text(model)
     (tmp_path / "sx.scenex").write_text(scenex or SCENEX.format(kind=kind))
@@ -309,14 +309,14 @@ def test_a_body_nothing_states_an_inertia_for_is_an_error(tmp_path):
 
 
 def test_a_frame_needs_a_pose_to_be_placed_on_its_body(tmp_path):
-    """Require a pose path between a body frame and its root frame."""
+    """A frame that is not the body's root is somewhere, and the scene has to say where."""
     [tree], graph = _parse(tmp_path)
     base = tree.bodies[_body(tree, "base")]
     [anchor] = [frame for frame in base.frames if _name(frame) == "j1_anchor"]
 
     assert np.allclose(base.pose_of(anchor, graph).translation, (0.0, 0.0, 0.15))
     assert base.pose_of(base.root_frame.id, graph).translation.tolist() == [0.0, 0.0, 0.0]
-    with pytest.raises(ConstraintViolation, match="No pose path from frame"):
+    with pytest.raises(ConstraintViolation, match="no pose places frame"):
         base.pose_of(URIRef("https://example.test/arm/base/nowhere"), graph)
 
 
@@ -365,7 +365,7 @@ def test_a_frame_with_neither_position_nor_orientation_is_an_error(tmp_path):
         (URI_GEOM_PRED_ALPHA, URI_GEOM_PRED_BETA, URI_GEOM_PRED_GAMMA),
     )
 
-    with pytest.raises(ConstraintViolation, match="requires orientation sampling"):
+    with pytest.raises(ConstraintViolation, match="leaves its orientation to be sampled"):
         build_kdl_trees(
             graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
         )
@@ -745,7 +745,7 @@ SAMPLED = f"xyz: sample <uxyz> m {ROTATED}"
             f"pose c_in_table {{ wrt: <table.surface> {SAMPLED} }}",
             "pose h_in_c { wrt: <obj.c> xyz: (0.1, 0, 0.2) m orientation: quat { sample <rot> } }",
             ["h_in_c", "c_in_table"],
-            "requires orientation sampling",
+            "leaves its orientation to be sampled",
             id="position and orientation",
         ),
     ],
@@ -971,7 +971,7 @@ def test_moving_joint_pose_does_not_define_rigid_placement(tmp_path):
         assert kgraph.pose_in_anchor(URIRef(f"{NS}arm/link1/{name}")) is None
 
     link1 = kgraph.trees[0].bodies[URIRef(f"{NS}arm/link1")]
-    with pytest.raises(ConstraintViolation, match="No pose path from frame"):
+    with pytest.raises(ConstraintViolation, match="no pose places frame"):
         link1.pose_of(URIRef(f"{NS}arm/link1/probe"), graph)
     [tree] = build_kdl_trees(
         graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]

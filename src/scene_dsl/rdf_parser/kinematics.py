@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from collections.abc import Collection, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import pairwise
 
@@ -137,16 +137,6 @@ def root_frame_of(node: URIRef, graph: Graph) -> FrameModel:
     if frame is None:
         raise ConstraintViolation("kinematics", f"'{node}' declares no root frame")
     return FrameModel(frame_id=frame, graph=graph)
-
-
-def poses_between(frames: Collection[URIRef], graph: Graph) -> set[URIRef]:
-    """Return pose relations whose endpoints belong to the given set of frames."""
-    return {
-        pose
-        for frame in frames
-        for wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
-        if wrt in frames
-    }
 
 
 def index_pose_coords(
@@ -313,7 +303,12 @@ class RigidBodyModel(ModelBase):
             raise ConstraintViolation(
                 "kinematics", f"{self} is rooted at '{self.root_frame.id}', which is not its frame"
             )
-        self.poses = poses_between(self.frames, graph)
+        self.poses = {
+            pose
+            for frame in self.frames
+            for wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
+            if wrt in self.frames
+        }
         if pose_coords is None or sampled_coords is None:
             pose_coords, sampled_coords = index_pose_coords(self.poses, graph)
         self.pose_coords = pose_coords
@@ -352,22 +347,6 @@ class RigidBodyModel(ModelBase):
             )
         return pose
 
-    def pose_of(self, frame: URIRef, graph: Graph) -> RigidTransform:
-        """Return the rigid transformation of a frame relative to the body's root frame.
-
-        Raise ConstraintViolation if no intra-body pose path exists or
-        the path contains unsampled coordinates.
-        """
-        pose = self.resolve_pose_of(frame, self.root_frame.id, graph)
-        if isinstance(pose, list):
-            coord_ids = ", ".join(f"'{coord.id}'" for coord in pose)
-            raise ConstraintViolation(
-                "kinematics",
-                f"The pose of frame '{frame}' relative to body '{self.id}' "
-                f"requires sampling of the following pose coordinates: {coord_ids}",
-            )
-        return pose
-
     def mass_properties(self, graph: Graph, mapped: MappedModel | None) -> MassProperties:
         """What the body weighs, in its own frame.
 
@@ -377,7 +356,15 @@ class RigidBodyModel(ModelBase):
         stated = self.inertia
         if stated is not None and stated.mass is not None and stated.tensor is not None:
             # The inertia is stated about its frame; a solver wants it about the body's.
-            in_body = self.pose_of(stated.inertial_frame.id, graph)
+            frame = stated.inertial_frame.id
+            in_body = self.resolve_pose_of(frame, self.root_frame.id, graph)
+            if isinstance(in_body, list):
+                coord_ids = ", ".join(f"'{coord.id}'" for coord in in_body)
+                raise ConstraintViolation(
+                    "kinematics",
+                    f"The pose of frame '{frame}' relative to body '{self.id}' "
+                    f"requires sampling of the following pose coordinates: {coord_ids}",
+                )
             rotation = in_body.rotation.as_matrix()
             return MassProperties(
                 mass=stated.mass,
@@ -423,7 +410,12 @@ class JointModel(ModelBase):
                 "kinematics", f"{self} holds {len(self.frames)} attachments, and a joint holds two"
             )
         self.bodies = tuple(body_of_frame(frame, graph) for frame in self.frames)
-        self.poses = poses_between(self.frames, graph)
+        self.poses = {
+            pose
+            for frame in self.frames
+            for wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
+            if wrt in self.frames
+        }
 
     def other_body(self, body: URIRef) -> URIRef:
         """The body across the joint from this one."""
@@ -517,10 +509,7 @@ def _axis_of_vector(vector: URIRef, graph: Graph) -> tuple[URIRef, str]:
 
 
 def joint_model(joint_id: URIRef, graph: Graph) -> JointModel:
-    """Create a fixed or revolute joint model according to its RDF type.
-
-    Raise ConstraintViolation if neither supported joint type is specified.
-    """
+    """The joint, as whichever kind of joint the graph types it."""
     if (joint_id, RDF.type, URI_KC_TYPE_REVOLUTE_JOINT) in graph:
         return RevoluteJointModel(joint_id=joint_id, graph=graph)
     if (joint_id, RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT) in graph:

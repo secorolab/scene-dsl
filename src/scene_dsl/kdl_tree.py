@@ -57,7 +57,8 @@ def _joint_data(
         }, transform
 
     parent_frame = joint.frame_on(parent)
-    parent_attachment = tree.bodies[parent].pose_of(parent_frame, graph)
+    parent_body = tree.bodies[parent]
+    parent_attachment = parent_body.resolve_pose_of(parent_frame, parent_body.root_frame.id, graph)
     axis = np.zeros(3)
     axis["xyz".index(joint.axis_on(parent_frame))] = 1.0
     return (

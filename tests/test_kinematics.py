@@ -314,10 +314,11 @@ def test_a_frame_needs_a_pose_to_be_placed_on_its_body(tmp_path):
     base = tree.bodies[_body(tree, "base")]
     [anchor] = [frame for frame in base.frames if _name(frame) == "j1_anchor"]
 
-    assert np.allclose(base.pose_of(anchor, graph).translation, (0.0, 0.0, 0.15))
-    assert base.pose_of(base.root_frame.id, graph).translation.tolist() == [0.0, 0.0, 0.0]
+    root = base.root_frame.id
+    assert np.allclose(base.resolve_pose_of(anchor, root, graph).translation, (0.0, 0.0, 0.15))
+    assert base.resolve_pose_of(root, root, graph).translation.tolist() == [0.0, 0.0, 0.0]
     with pytest.raises(ConstraintViolation, match="no pose places frame"):
-        base.pose_of(URIRef("https://example.test/arm/base/nowhere"), graph)
+        base.resolve_pose_of(URIRef("https://example.test/arm/base/nowhere"), root, graph)
 
 
 MARKER = URIRef("https://example.test/arm/link1/marker")
@@ -654,12 +655,11 @@ def test_a_frame_whose_own_pose_has_a_sampled_part_has_a_sampled_pose(tmp_path):
 
     bodies = {body: model for tree in kinematic_trees(graph) for body, model in tree.bodies.items()}
     link1 = bodies[body_of_frame(MARKER, graph)]
-    with pytest.raises(
-        ConstraintViolation,
-        match=f"requires sampling of the following pose coordinates: '{MARKER_POSE}-coord'",
-    ):
-        link1.pose_of(MARKER, graph)
-    assert np.allclose(link1.pose_of(URIRef(f"{NS}arm/link1/tcp"), graph).translation, (0, 0, 0.4))
+    root = link1.root_frame.id
+    [sampled] = link1.resolve_pose_of(MARKER, root, graph)
+    assert sampled.id == URIRef(f"{MARKER_POSE}-coord")
+    tcp = link1.resolve_pose_of(URIRef(f"{NS}arm/link1/tcp"), root, graph)
+    assert np.allclose(tcp.translation, (0, 0, 0.4))
 
 
 def test_a_mount_is_the_fixed_joint_a_body_hangs_by(tmp_path):
@@ -785,10 +785,11 @@ def test_invalid_coordinate_validation_is_deferred_until_pose_resolution(
     link1 = _body(tree, "link1")
 
     for body in (tree.bodies[link1], RigidBodyModel(link1, graph)):
-        tcp = body.pose_of(URIRef(f"{NS}arm/link1/tcp"), graph)
+        root = body.root_frame.id
+        tcp = body.resolve_pose_of(URIRef(f"{NS}arm/link1/tcp"), root, graph)
         assert np.allclose(tcp.translation, (0, 0, 0.4))
         with pytest.raises(ConstraintViolation, match=message):
-            body.pose_of(MARKER, graph)
+            body.resolve_pose_of(MARKER, root, graph)
 
 
 XYZ = (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z)
@@ -807,7 +808,8 @@ def test_shared_sampling_cache_invalidation(tmp_path):
     assert kgraph.pose_in_anchor(MARKER) == [coord]
     kgraph.sampled_coords.pop(coord.id, None)
     assert np.allclose(kgraph.pose_in_anchor(MARKER).translation, (0.2, 0, 0))
-    assert np.allclose(link1.pose_of(MARKER, graph).translation, (0.2, 0, 0))
+    marker = link1.resolve_pose_of(MARKER, link1.root_frame.id, graph)
+    assert np.allclose(marker.translation, (0.2, 0, 0))
 
     _drop_values(graph, f"{MARKER_POSE}-position-coord", XYZ)
     link1.sampled_coords.pop(coord.id, None)
@@ -972,7 +974,7 @@ def test_moving_joint_pose_does_not_define_rigid_placement(tmp_path):
 
     link1 = kgraph.trees[0].bodies[URIRef(f"{NS}arm/link1")]
     with pytest.raises(ConstraintViolation, match="no pose places frame"):
-        link1.pose_of(URIRef(f"{NS}arm/link1/probe"), graph)
+        link1.resolve_pose_of(URIRef(f"{NS}arm/link1/probe"), link1.root_frame.id, graph)
     [tree] = build_kdl_trees(
         graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
     )

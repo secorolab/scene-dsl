@@ -1153,11 +1153,10 @@ class KinematicGraphModel(ModelBase):
 
         trees_under_graph = []
         for tree in self.trees:
-            top_level_tree = tree.composed_trees[tree.id]
-            # the graph's own component is the graph, so the trees composed into it sit under it
-            trees_under_graph.extend(
-                top_level_tree.composes if tree.id == self.id else [top_level_tree]
-            )
+            if tree.id != self.id:
+                trees_under_graph.append(tree.composed_trees[tree.id])
+            # the graph's own joints compose the trees they attach into the graph itself
+            trees_under_graph.extend(tree.composed_trees[self.id].composes)
         self.trees_under_graph = tuple(trees_under_graph)
 
     def moves_between(self, body: URIRef, other_body: URIRef) -> bool:

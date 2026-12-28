@@ -35,6 +35,7 @@ from rdf_utils.models.vocab import (
 from rdflib import RDF, Literal, URIRef
 from scipy.spatial.transform import RigidTransform
 
+from scene_dsl.dot import create_dot
 from scene_dsl.gens import kdl_header
 from scene_dsl.kdl_tree import build_kdl_trees
 from scene_dsl.langs import scenex_metamodel
@@ -654,6 +655,38 @@ def test_a_fixed_joint_keeps_the_pose_its_frames_state(tmp_path):
         ("rig/flash_on_camera", "rig/flash/flash_origin/flash_in_lens"),
     ):
         assert tree.joints[URIRef(f"{NS}{joint}")].poses == {URIRef(f"{NS}{pose}")}
+
+
+def test_a_fixed_joint_rejects_a_pose_stated_through_other_frames(tmp_path):
+    scenex = RIG.replace("frame camera_origin { }", "frame camera_origin { MOVED }")
+    scenex = scenex.replace(f"pose bracket_in_mount {{ wrt: <mount.mount_origin> {STATED} }}", "")
+    scenex = scenex.replace(
+        "MOVED", f"pose camera_in_mount {{ wrt: <mount.mount_origin> {STATED} }}"
+    )
+    with pytest.raises(ValueError, match="rig/camera_on_mount'.* only stated through other frames"):
+        _graph(tmp_path, scenex=scenex)
+
+
+def test_a_tree_the_graph_mounts_on_another_sits_under_the_graph(tmp_path):
+    scenex = """import "example.scene"
+
+ns n = "https://example.test/"
+
+ktree (ns=n) table { root: <top.top_origin> body top { frame top_origin { } } joints { } }
+ktree (ns=n) lamp { root: <foot.foot_origin> body foot { frame foot_origin { } } joints { } }
+
+scene inst (ns=n) sx {
+    scene: <s>
+    kgraph (ns=n) g { anchor: <table.top.top_origin> tree <table> tree <lamp>
+        joints { fixed lamp_on_table {
+            parent: <table.top.top_origin> child: <lamp.foot.foot_origin> } }
+    }
+}
+"""
+    graph = _graph(tmp_path, scenex=scenex)
+    [kgraph] = kinematic_graphs(graph)
+    assert [_name(tree.id) for tree in kgraph.trees_under_graph] == ["table", "lamp"]
+    assert 'subgraph "cluster_g/lamp"' in create_dot(graph)
 
 
 def test_a_mount_is_the_fixed_joint_a_body_hangs_by(tmp_path):

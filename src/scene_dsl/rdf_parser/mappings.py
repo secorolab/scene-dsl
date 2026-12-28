@@ -42,8 +42,10 @@ class ModelMapping:
 
 @dataclass
 class MappedModel:
-    """An element's use of a model mapping; one mapping serves every object of a set, and a
-    scene model's mapping has no element."""
+    """A model mapping, and the scene object or agent whose model declares it.
+
+    element is None when a model of the scene itself declares the mapping.
+    """
 
     element: URIRef | None
     mapping: ModelMapping

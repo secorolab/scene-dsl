@@ -101,7 +101,10 @@ class BodyMapping(ElementMapping):
 
 
 class SensorMapping(ElementMapping):
-    """A sensor, and the model entity that is it or that measures each quantity it observes."""
+    """States which entity in the model file provides a sensor's readings.
+
+    Either one entity provides all of them, or channels name an entity per observed quantity.
+    """
 
     sensor: SensorBase
     channels: list

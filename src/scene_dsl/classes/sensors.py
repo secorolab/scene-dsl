@@ -10,14 +10,16 @@ from scene_dsl.rdf_parser.vocab import CAMERA_OBSERVES
 
 class SensorBase(IHasNamespace):
     frame: Frame
+    observes: list[str]
     update_rate: float
     rate_unit: str
     _uri: URIRef | None
 
-    def __init__(self, parent, name, frame, update_rate, rate_unit) -> None:
+    def __init__(self, parent, name, frame, observes, update_rate, rate_unit) -> None:
         super().__init__(parent=parent)
         self.name = name
         self.frame = frame
+        self.observes = observes
         self.update_rate = update_rate
         self.rate_unit = rate_unit
         self._uri = None
@@ -41,7 +43,6 @@ class CameraSensorSpec(SensorBase):
     resolution: IntVector
     fov: float
     fov_unit: str
-    observes: list[str]
 
     def __init__(
         self,
@@ -55,31 +56,16 @@ class CameraSensorSpec(SensorBase):
         update_rate,
         rate_unit,
     ) -> None:
-        super().__init__(
-            parent=parent, name=name, frame=frame, update_rate=update_rate, rate_unit=rate_unit
-        )
+        super().__init__(parent, name, frame, CAMERA_OBSERVES[cam_type], update_rate, rate_unit)
         self.cam_type = cam_type
         self.resolution = resolution
         self.fov = fov
         self.fov_unit = fov_unit
-        self.observes = CAMERA_OBSERVES[cam_type]
 
 
 class ForceTorqueSensorSpec(SensorBase):
-    observes: list[str]
-
-    def __init__(self, parent, name, frame, observes, update_rate, rate_unit) -> None:
-        super().__init__(
-            parent=parent, name=name, frame=frame, update_rate=update_rate, rate_unit=rate_unit
-        )
-        self.observes = observes
+    pass
 
 
 class ImuSensorSpec(SensorBase):
-    observes: list[str]
-
-    def __init__(self, parent, name, frame, observes, update_rate, rate_unit) -> None:
-        super().__init__(
-            parent=parent, name=name, frame=frame, update_rate=update_rate, rate_unit=rate_unit
-        )
-        self.observes = observes
+    pass

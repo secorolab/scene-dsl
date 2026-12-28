@@ -28,10 +28,8 @@ from rdf_utils.models.vocab import (
     URI_KC_EXT_PRED_OF_JOINT,
     URI_KC_EXT_TYPE_FIXED_JOINT,
     URI_KC_EXT_TYPE_JOINT_LIMIT,
-    URI_KC_PRED_BETWEEN_ATTACHMENTS,
     URI_KC_PRED_JOINTS,
     URI_KC_STAT_JNT_POSITION,
-    URI_KC_TYPE_JOINT,
 )
 from rdflib import RDF, Literal, URIRef
 from scipy.spatial.transform import RigidTransform
@@ -50,6 +48,9 @@ from scene_dsl.rdf_parser.kinematics import (
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 
 from .test_common import write_example_scene
+
+NS = "https://example.test/"
+XYZ = (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z)
 
 # An arm carrying a tool: two trees, and a third composing them over a fixed joint.
 SCENEX = """import "example.scene"
@@ -184,6 +185,11 @@ def _parse(tmp_path: Path, kind: str = "mjcf", model: str = MJCF):
     """The trees of the scene, and the graph they were read from."""
     graph = _graph(tmp_path, kind, model)
     return kinematic_trees(graph), graph
+
+
+def _kdl_trees(graph) -> list[dict]:
+    instance = SceneInstanceModel(URIRef(f"{NS}sx"), graph)
+    return build_kdl_trees(graph, kinematic_trees(graph), [instance])
 
 
 def _name(uri: URIRef | None) -> str:
@@ -354,13 +360,9 @@ def _drop_values(graph, coord: str, predicates) -> None:
 def test_a_frame_with_no_position_is_reported_unplaced_rather_than_built(tmp_path):
     """A segment needs a transform. Without one the tree reports the frame and what it waits on."""
     graph = _graph(tmp_path)
-    _drop_values(
-        graph, f"{MARKER_POSE}-position-coord", (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z)
-    )
+    _drop_values(graph, f"{MARKER_POSE}-position-coord", XYZ)
 
-    [tree] = build_kdl_trees(
-        graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
-    )
+    [tree] = _kdl_trees(graph)
 
     assert "arm/link1/marker" not in {segment["name"] for segment in tree["segments"]}
     [unplaced] = tree["unplaced_frames"]
@@ -375,9 +377,7 @@ def test_a_frame_with_no_position_is_reported_unplaced_rather_than_built(tmp_pat
 def test_a_frame_with_neither_position_nor_orientation_is_an_error(tmp_path):
     """Nothing could ever place it, so it is not something a reader can be asked to finish."""
     graph = _graph(tmp_path)
-    _drop_values(
-        graph, f"{MARKER_POSE}-position-coord", (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z)
-    )
+    _drop_values(graph, f"{MARKER_POSE}-position-coord", XYZ)
     _drop_values(
         graph,
         f"{MARKER_POSE}-orientation-coord",
@@ -385,9 +385,7 @@ def test_a_frame_with_neither_position_nor_orientation_is_an_error(tmp_path):
     )
 
     with pytest.raises(ConstraintViolation, match="requires orientation sampling"):
-        build_kdl_trees(
-            graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
-        )
+        _kdl_trees(graph)
 
 
 def test_kdl_ir_holds_every_placed_frame(tmp_path):
@@ -397,11 +395,7 @@ def test_kdl_ir_holds_every_placed_frame(tmp_path):
     carries it, which is what lets a solver ask for its pose at all.
     """
     graph = _graph(tmp_path)
-    trees = build_kdl_trees(
-        graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
-    )
-
-    [tree] = trees
+    [tree] = _kdl_trees(graph)
     assert tree["root"] == "arm/base"
     assert tree["cpp_name"] == "arm_tool"
     assert {segment["name"] for segment in tree["segments"]} == {
@@ -443,13 +437,10 @@ def test_kdl_ir_holds_every_placed_frame(tmp_path):
 def test_a_second_path_to_a_body_is_rejected(tmp_path):
     """A tree reaches each of its bodies one way, so a second joint to one is no tree."""
     graph = _graph(tmp_path)
-    ns = "https://example.test/"
-    duplicate = URIRef(f"{ns}arm/j1_again")
-    graph.add((duplicate, RDF.type, URI_KC_TYPE_JOINT))
-    graph.add((duplicate, RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT))
-    graph.add((duplicate, URI_KC_PRED_BETWEEN_ATTACHMENTS, URIRef(f"{ns}arm/base/j1_anchor")))
-    graph.add((duplicate, URI_KC_PRED_BETWEEN_ATTACHMENTS, URIRef(f"{ns}arm/link1/link1_origin")))
-    graph.add((URIRef(f"{ns}arm"), URI_KC_PRED_JOINTS, duplicate))
+    duplicate = URIRef(f"{NS}arm/j1_again")
+    for predicate, value in list(graph.predicate_objects(URIRef(f"{NS}arm/j1"))):
+        graph.add((duplicate, predicate, value))
+    graph.add((URIRef(f"{NS}arm"), URI_KC_PRED_JOINTS, duplicate))
 
     with pytest.raises(ConstraintViolation, match="cycle or a second path"):
         kinematic_trees(graph)
@@ -559,11 +550,8 @@ def test_a_chain_places_every_frame_it_reaches(tmp_path):
     Every placed frame is a segment of the tree; this table is the chain's own numbering of
     the ones it reaches, since a solver taking segment indices cannot take a name.
     """
-    graph = _graph(tmp_path)
-    trees = build_kdl_trees(
-        graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
-    )
-    chain = next(c for c in trees[0]["chains"] if c["name"] == "arm/chain")
+    [tree] = _kdl_trees(_graph(tmp_path))
+    chain = next(c for c in tree["chains"] if c["name"] == "arm/chain")
 
     anchor = "https://example.test/arm/base/j1_anchor"
     assert chain["frames"][anchor]["index"] == 0
@@ -571,16 +559,13 @@ def test_a_chain_places_every_frame_it_reaches(tmp_path):
     # The body's own root frame is where the segment already is.
     assert chain["frames"]["https://example.test/arm/base/base_origin"]["offset"] is None
     assert chain["bodies"]["https://example.test/arm/base"] == 0
-    assert chain["tip_index"] == len(_chain_segment_names(trees[0], chain))
+    assert chain["tip_index"] == len(_chain_segment_names(tree, chain))
 
 
 def test_a_frames_offset_is_the_leaf_the_tree_holds_for_it(tmp_path):
     """One representation: the chain's offset for a frame is the transform of that
     frame's own segment, not a second reading of the graph."""
-    graph = _graph(tmp_path)
-    [tree] = build_kdl_trees(
-        graph, kinematic_trees(graph), [SceneInstanceModel(URIRef(f"{NS}sx"), graph)]
-    )
+    [tree] = _kdl_trees(_graph(tmp_path))
     transforms = {segment["name"]: segment["transform"] for segment in tree["segments"]}
     chain = next(c for c in tree["chains"] if c["name"] == "arm_tool/chain")
 
@@ -599,9 +584,6 @@ def _chain_segment_names(tree, chain) -> list:
         walked.append(current)
         current = parent[current]
     return walked
-
-
-NS = "https://example.test/"
 
 
 def test_a_tree_holds_what_it_and_the_trees_it_composes_describe(tmp_path):
@@ -728,9 +710,6 @@ def test_invalid_coordinate_validation_is_deferred_until_pose_resolution(tmp_pat
     assert np.allclose(tcp.translation, (0, 0, 0.4))
     with pytest.raises(ConstraintViolation, match="exactly one selected coordinate, found 0"):
         resolve_pose(MARKER, root, *indexed)
-
-
-XYZ = (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z)
 
 
 def test_shared_sampling_cache_invalidation(tmp_path):
@@ -904,6 +883,15 @@ def test_joint_pose_composes_from_the_child_to_the_parent_root(tmp_path):
     assert np.allclose(pose.as_matrix(), expected.as_matrix())
 
 
+def test_joint_pose_reads_the_offset_the_joint_states(tmp_path):
+    """The door also states a pose relative to the mount, whose position relates the same points."""
+    scenex = RIG.replace("polarity:", "offset { xyz: (0, 0, 9) m } polarity:")
+    graph = _graph(tmp_path, scenex=scenex)
+    [tree] = kinematic_trees(graph)
+    pose = tree.joint_pose(URIRef(f"{NS}rig/hinge"), graph)
+    assert np.allclose(pose.translation, (0, 0, 9))
+
+
 def test_kdl_rejects_inverted_unsampled_pose(tmp_path):
     scenex = SCENEX.format(kind="mjcf").replace(
         "frame link1_origin { }",
@@ -913,9 +901,8 @@ def test_kdl_rejects_inverted_unsampled_pose(tmp_path):
     )
     graph = _graph(tmp_path, scenex=scenex)
     _drop_values(graph, f"{NS}arm/link1/probe/in_grip-position-coord", XYZ)
-    scene_inst = SceneInstanceModel(URIRef(f"{NS}sx"), graph)
     with pytest.raises(ConstraintViolation, match="must be traversed forward"):
-        build_kdl_trees(graph, kinematic_trees(graph), [scene_inst])
+        _kdl_trees(graph)
 
 
 def test_kdl_rejects_unsampled_fixed_joint_transform(tmp_path):

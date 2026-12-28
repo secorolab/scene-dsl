@@ -8,8 +8,7 @@ root settled it, and the bodies a graph places without articulating.
 
 from collections.abc import Sequence
 
-from rdf_utils.models.vocab import URI_EXEC_TYPE_SCENE_INST
-from rdflib import RDF, Graph, URIRef
+from rdflib import Graph, URIRef
 from rdflib.namespace import split_uri
 
 from scene_dsl.rdf_parser.kinematics import (
@@ -19,9 +18,8 @@ from scene_dsl.rdf_parser.kinematics import (
     RevoluteJointModel,
     kinematic_graphs,
     kinematic_trees,
-    uris,
 )
-from scene_dsl.rdf_parser.scenex import SceneInstanceModel
+from scene_dsl.rdf_parser.scenex import scene_instances
 
 _FILL = {True: "#e8f0fe", False: "#ffffff"}  # keyed by 'is on a serial chain'
 
@@ -41,13 +39,9 @@ def _frame_node(frame: URIRef, body: URIRef, owner: URIRef) -> str:
 
 def _stands_for(graph: Graph) -> dict[URIRef, str]:
     """The scene object each body stands for, where a model maps one to it."""
-    instances = [
-        SceneInstanceModel(instance_id, graph)
-        for instance_id in uris(graph.subjects(RDF.type, URI_EXEC_TYPE_SCENE_INST))
-    ]
     return {
         each.mapping.target_id: split_uri(each.element)[1]
-        for instance in instances
+        for instance in scene_instances(graph)
         for each in instance.mappings
         if each.element in instance.object_models
     }

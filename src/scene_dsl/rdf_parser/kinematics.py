@@ -25,14 +25,18 @@ from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import ModelBase
 from rdf_utils.models.geom_coord import (
     PoseCoordModel,
+    PositionCoordModel,
     compose_pose_coords,
+    get_or_sample_coord_vectorxyz,
     get_pose_coords,
-    get_translation_between_points,
     is_sampled,
+    select_coordinate,
+    to_metres,
 )
 from rdf_utils.models.geom_rel import (
     FrameModel,
     PoseModel,
+    PositionModel,
     find_relation_path,
     relation_neighbors,
 )
@@ -280,7 +284,9 @@ class RigidBodyModel(ModelBase):
         if URI_GEOM_TYPE_RIGID_BODY not in self.types:
             raise TypeError(f"{self} is not a RigidBody")
 
-        self.frames = uris(graph.objects(self.id, URI_GEOM_PRED_SIMPLICES))
+        self.frames = typed(
+            graph.objects(self.id, URI_GEOM_PRED_SIMPLICES), URI_GEOM_TYPE_FRAME, graph
+        )
         self.root_frame = root_frame_of(self.id, graph)
         if self.root_frame.id not in self.frames:
             raise ConstraintViolation(
@@ -376,7 +382,6 @@ class JointModel(ModelBase):
 
     frames: tuple[URIRef, ...]
     bodies: tuple[URIRef, ...]
-    poses: set[URIRef]
 
     def __init__(self, joint_id: URIRef, graph: Graph) -> None:
         super().__init__(node_id=joint_id, graph=graph)
@@ -389,12 +394,6 @@ class JointModel(ModelBase):
                 "kinematics", f"{self} holds {len(self.frames)} attachments, and a joint holds two"
             )
         self.bodies = tuple(body_of_frame(frame, graph) for frame in self.frames)
-        self.poses = {
-            pose
-            for frame in self.frames
-            for wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
-            if wrt in self.frames
-        }
 
     def other_body(self, body: URIRef) -> URIRef:
         """The body across the joint from this one."""
@@ -407,6 +406,29 @@ class JointModel(ModelBase):
         if body not in self.bodies:
             raise ValueError(f"joint '{self.id}' does not attach body '{body}'")
         return self.frames[self.bodies.index(body)]
+
+
+class FixedJointModel(JointModel):
+    """A joint that does not move: the pose between its two attachment frames is constant.
+
+    poses holds the pose relations stated directly between those two frames, at least one.
+    """
+
+    poses: set[URIRef]
+
+    def __init__(self, joint_id: URIRef, graph: Graph) -> None:
+        super().__init__(joint_id=joint_id, graph=graph)
+        self.poses = {
+            pose
+            for frame in self.frames
+            for wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
+            if wrt in self.frames
+        }
+        if not self.poses:
+            raise ConstraintViolation(
+                "kinematics",
+                f"fixed joint '{self.id}' states no pose between its attachment frames",
+            )
 
 
 class RevoluteJointModel(JointModel):
@@ -492,7 +514,7 @@ def joint_model(joint_id: URIRef, graph: Graph) -> JointModel:
     if (joint_id, RDF.type, URI_KC_TYPE_REVOLUTE_JOINT) in graph:
         return RevoluteJointModel(joint_id=joint_id, graph=graph)
     if (joint_id, RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT) in graph:
-        return JointModel(joint_id=joint_id, graph=graph)
+        return FixedJointModel(joint_id=joint_id, graph=graph)
     raise ConstraintViolation(
         "kinematics", f"Joint '{joint_id}' must be typed as FixedJoint or RevoluteJoint"
     )
@@ -920,17 +942,8 @@ class KinematicTreeModel(ModelBase):
 
         self.rigid_root = {}
         for body in self.topological_order:
-            joint = self.joints.get(self.parent_joint.get(body))
-            if joint is None or isinstance(joint, RevoluteJointModel):
-                self.rigid_root[body] = body
-                continue
-            parent = self.parent[body]
-            self.rigid_root[body] = self.rigid_root[parent]
-            if not joint.poses:
-                raise ConstraintViolation(
-                    "kinematics",
-                    f"fixed joint '{joint.id}' states no pose between its attachment frames",
-                )
+            fixed = isinstance(self.joints.get(self.parent_joint.get(body)), FixedJointModel)
+            self.rigid_root[body] = self.rigid_root[self.parent[body]] if fixed else body
 
     def path(self, chain: KinematicChainModel) -> tuple[URIRef, ...]:
         """The joints of a chain, root outwards, as the walk out of this root ordered them."""
@@ -960,19 +973,19 @@ class KinematicTreeModel(ModelBase):
         parent = self.parent[child]
         parent_frame, child_frame = joint.frame_on(parent), joint.frame_on(child)
         across = RigidTransform.identity()
-        if not isinstance(joint, RevoluteJointModel):
+        if isinstance(joint, FixedJointModel):
             across = resolve_pose(
                 child_frame, parent_frame, graph, joint.poses, self.pose_coords, self.sampled_coords
             )
         elif joint.offset is not None:
-            offset = get_translation_between_points(
-                FrameModel(child_frame, graph).origin, FrameModel(parent_frame, graph).origin, graph
-            )
-            if offset is None:
+            coord_id = select_coordinate(PositionModel(joint.offset, graph), graph)
+            if coord_id is None:
                 raise ConstraintViolation(
-                    "kinematics", f"joint '{joint.id}' has an offset with no coordinates"
+                    "kinematics", f"the offset of joint '{joint.id}' needs exactly one coordinate"
                 )
-            across = RigidTransform.from_translation(offset)
+            coord = PositionCoordModel(coord_id, graph)
+            offset = get_or_sample_coord_vectorxyz(coord, graph)
+            across = RigidTransform.from_translation(to_metres(offset, coord.unit, coord.id))
         parent_body, child_body = self.bodies[parent], self.bodies[child]
         on_child = child_body.pose_between(child_body.root_frame.id, child_frame, graph)
         on_parent = parent_body.pose_between(parent_frame, parent_body.root_frame.id, graph)
@@ -1002,18 +1015,10 @@ def root_bodies(node: URIRef, graph: Graph) -> set[URIRef]:
     }
 
 
-def is_attached(body: URIRef, graph: Graph) -> bool:
-    """Whether any joint holds this body, which is what makes it part of a tree."""
-    return any(
-        typed(graph.subjects(URI_KC_PRED_BETWEEN_ATTACHMENTS, frame), URI_KC_TYPE_JOINT, graph)
-        for frame in uris(graph.objects(body, URI_GEOM_PRED_SIMPLICES))
-    )
-
-
 @dataclass
 class Mount:
-    """Where a body is fixed to its parent body: that body, and the frame on each the fixed joint
-    joins."""
+    """How a body is mounted: the parent body it is fixed to, and the two frames the fixed joint
+    connects, one on each body."""
 
     parent_body: URIRef
     frame_on_parent_body: URIRef
@@ -1043,12 +1048,7 @@ class KinematicGraphModel(ModelBase):
     sampled_coords: dict[URIRef, bool]
     graph: Graph
 
-    def __init__(
-        self,
-        kgraph_id: URIRef,
-        graph: Graph,
-        trees: list[KinematicTreeModel] | None = None,
-    ) -> None:
+    def __init__(self, kgraph_id: URIRef, graph: Graph, trees: list[KinematicTreeModel]) -> None:
         super().__init__(node_id=kgraph_id, graph=graph)
         self.graph = graph
         if URI_GEOM_TYPE_KGRAPH not in self.types:
@@ -1063,25 +1063,23 @@ class KinematicGraphModel(ModelBase):
         self.anchor = FrameModel(anchor, graph)
 
         roots = root_bodies(self.id, graph)
-        built = kinematic_trees(graph) if trees is None else trees
-        self.trees = tuple(tree for tree in built if tree.root in roots)
+        self.trees = tuple(tree for tree in trees if tree.root in roots)
         self.tree_of = {body: tree for tree in self.trees for body in tree.bodies}
 
-        self.pose_coords = built[0].pose_coords if built else {}
-        self.sampled_coords = built[0].sampled_coords if built else {}
+        self.pose_coords = trees[0].pose_coords if trees else {}
+        self.sampled_coords = trees[0].sampled_coords if trees else {}
 
         # a jointed body belongs to its tree; the rest are placed, not articulated
         self.free_bodies = {
             body: RigidBodyModel(body, graph, self.pose_coords, self.sampled_coords)
-            for body in sorted(roots, key=str)
-            if not is_attached(body, graph)
+            for body in sorted(roots - self.tree_of.keys(), key=str)
         }
 
-        bodies = dict(self.free_bodies)
-        for tree in self.trees:
-            bodies.update(tree.bodies)
         self.body_by_frame = {
-            frame: body for body, model in bodies.items() for frame in model.frames
+            frame: body
+            for bodies in (self.free_bodies, *(tree.bodies for tree in self.trees))
+            for body, model in bodies.items()
+            for frame in model.frames
         }
         self.permitted_poses = {
             pose
@@ -1145,7 +1143,7 @@ class KinematicGraphModel(ModelBase):
         if tree is None or body not in tree.parent_joint:
             return None
         joint = tree.joints[tree.parent_joint[body]]
-        if isinstance(joint, RevoluteJointModel):
+        if not isinstance(joint, FixedJointModel):
             return None
         parent = tree.parent[body]
         return Mount(parent, joint.frame_on(parent), joint.frame_on(body))

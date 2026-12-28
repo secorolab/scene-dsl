@@ -114,7 +114,7 @@ def _body_frame_segments(
                 f"the pose path contains multiple unsampled coordinates: {coord_ids}",
             )
         pose_coord = coords[0]
-        # The unplaced frame and the coordinate's of frame must have an identity relative transformation.
+        # The solver places this frame from the coordinate alone, so the two frames must coincide.
         offset = resolve_pose(
             frame,
             pose_coord.relation.of_id,
@@ -308,17 +308,15 @@ def build_kdl_trees(
 ) -> list[dict]:
     """Read scene kinematics into the trees the KDL header is built from."""
     kgraphs = kinematic_graphs(graph, trees)
-    instance_by_id = {instance.id: instance for instance in instances}
-    owners_by_tree: dict[URIRef, list[SceneInstanceModel]] = {}
-    for kgraph in kgraphs:
-        instance_id = graph.value(None, URI_EXEC_PRED_HAS_KINEMATICS, kgraph.id, any=False)
-        if instance_id in instance_by_id:
-            for tree in kgraph.trees:
-                owners_by_tree.setdefault(tree.id, []).append(instance_by_id[instance_id])
     result = []
     for tree in trees:
+        kgraph_ids = {kgraph.id for kgraph in kgraphs if tree in kgraph.trees}
         # a tree on no instance's graph belongs to the instances whose models map it
-        owners = owners_by_tree.get(tree.id) or [
+        owners = [
+            instance
+            for instance in instances
+            if graph.value(instance.id, URI_EXEC_PRED_HAS_KINEMATICS) in kgraph_ids
+        ] or [
             instance
             for instance in instances
             if any(

@@ -24,7 +24,12 @@ from rdflib import DCTERMS, RDF, Graph, URIRef
 from rdflib.namespace import SOSA
 
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, load_attr_has_config
-from scene_dsl.rdf_parser.kinematics import KinematicTreeModel, RigidBodyModel, root_frame_of
+from scene_dsl.rdf_parser.kinematics import (
+    KinematicTreeModel,
+    RigidBodyModel,
+    root_frame_of,
+    uris,
+)
 from scene_dsl.rdf_parser.mappings import (
     MAPPABLE_TYPES,
     MappedModel,
@@ -301,3 +306,11 @@ class SceneInstanceModel(ModelBase):
                 elem_models[model_id] = model
 
         return elements
+
+
+def scene_instances(graph: Graph) -> list[SceneInstanceModel]:
+    """Every scene instance the graph declares."""
+    return [
+        SceneInstanceModel(instance_id, graph)
+        for instance_id in uris(graph.subjects(RDF.type, URI_EXEC_TYPE_SCENE_INST))
+    ]

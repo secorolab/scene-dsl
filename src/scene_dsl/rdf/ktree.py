@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-from rdf_utils.models.geom_rel import find_relation_path
+from rdf_utils.models.geom_rel import find_pose_path
 from rdf_utils.models.vocab import (
     URI_ACT_PRED_COMMAND_INTERFACE,
     URI_ACT_PRED_GEAR_RATIO,
@@ -30,7 +30,6 @@ from rdf_utils.models.vocab import (
     URI_GEOM_TYPE_COLLINEAR,
     URI_GEOM_TYPE_KGRAPH,
     URI_GEOM_TYPE_KTREE,
-    URI_GEOM_TYPE_POSE,
     URI_GEOM_TYPE_RIGID_BODY,
     URI_GEOM_TYPE_SIMPLICIAL_COMPLEX,
     URI_KC_EXT_PRED_ANCHOR,
@@ -324,9 +323,7 @@ def add_joint(graph: Graph, joint: JointBase) -> None:
         graph.add((joint.uri, RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT))
         graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, joint.parent_frame.uri))
         graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, joint.child_frame.uri))
-        path = find_relation_path(
-            joint.child_frame.uri, joint.parent_frame.uri, URI_GEOM_TYPE_POSE, graph, reverse=True
-        )
+        path = find_pose_path(joint.child_frame.uri, joint.parent_frame.uri, graph, reverse=True)
         if path is None:
             add_pose(graph=graph, pose=FixedJointPose(joint))
         elif len(path) > 1:

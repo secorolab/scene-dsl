@@ -138,29 +138,6 @@ def root_frame_of(node: URIRef, graph: Graph) -> FrameModel:
     return FrameModel(frame_id=frame, graph=graph)
 
 
-def index_pose_coords(
-    poses: set[URIRef], graph: Graph
-) -> tuple[dict[URIRef, PoseCoordModel], dict[URIRef, bool]]:
-    """Index selected pose coordinates and their sampling status.
-
-    Poses without exactly one valid selected coordinate are omitted.
-    Their coordinates are validated when the poses occur in a queried path.
-
-    After sampling or resetting coordinate values, the caller must
-    invalidate the corresponding entry using sampled_coords.pop(coord.id, None).
-    """
-    pose_coords = {}
-    sampled_coords = {}
-    for pose in poses:
-        try:
-            [(_, [coord])] = get_pose_coords(graph, [PoseModel(pose, graph)])
-            sampled_coords[coord.id] = is_sampled(coord, graph)
-        except (ConstraintViolation, TypeError, ValueError):
-            continue
-        pose_coords[pose] = coord
-    return pose_coords, sampled_coords
-
-
 def resolve_pose(
     of_frame: URIRef,
     wrt_frame: URIRef,
@@ -171,8 +148,10 @@ def resolve_pose(
 ) -> RigidTransform | list[PoseCoordModel] | None:
     """Resolve the pose between two frames using the permitted pose relations.
 
-    Reuse indexed coordinate models and sampling statuses. Read coordinate
-    models and sampling statuses from the graph only if they are not indexed.
+    Coordinate models and sampling statuses are read from the graph on first
+    use and kept in pose_coords and sampled_coords. After sampling or resetting
+    coordinate values, the caller must invalidate the corresponding entry using
+    sampled_coords.pop(coord.id, None).
 
     Returns:
         The composed rigid transformation, a list of unsampled pose
@@ -313,10 +292,8 @@ class RigidBodyModel(ModelBase):
             for wrt, pose in relation_neighbors(frame, URI_GEOM_TYPE_POSE, graph, reverse=False)
             if wrt in self.frames
         }
-        if pose_coords is None or sampled_coords is None:
-            pose_coords, sampled_coords = index_pose_coords(self.poses, graph)
-        self.pose_coords = pose_coords
-        self.sampled_coords = sampled_coords
+        self.pose_coords = {} if pose_coords is None else pose_coords
+        self.sampled_coords = {} if sampled_coords is None else sampled_coords
 
         self.shapes = []
         for frame in self.frames:
@@ -563,9 +540,8 @@ class _KinematicIndex:
             for chain_id in sorted(uris(graph.subjects(RDF.type, URI_KC_TYPE_SERIAL)), key=str)
         ]
 
-        self.pose_coords, self.sampled_coords = index_pose_coords(
-            uris(graph.subjects(RDF.type, URI_GEOM_TYPE_POSE)), graph
-        )
+        self.pose_coords: dict[URIRef, PoseCoordModel] = {}
+        self.sampled_coords: dict[URIRef, bool] = {}
 
         self.joints_by_body: dict[URIRef, set[URIRef]] = {}
         for joint in self.joints.values():
@@ -1004,42 +980,6 @@ class KinematicTreeModel(ModelBase):
         unsampled = [coord for step in steps if isinstance(step, list) for coord in step]
         return unsampled or on_parent * across * on_child
 
-    def pose_through_fixed_joints(
-        self, of_frame: URIRef, wrt_frame: URIRef, graph: Graph
-    ) -> RigidTransform | list[PoseCoordModel] | None:
-        """The pose between two frames of the tree, or None if a moving joint is between them.
-
-        Uses the poses within bodies and across fixed joints, and no other pose between bodies.
-
-        Returns:
-            The rigid transformation, a list of unsampled pose coordinates
-            in path order, or None if a moving joint is between the frames.
-
-        Raises:
-            ConstraintViolation: if the bodies are rigidly connected but no
-                pose path leads from one frame to the other.
-        """
-        of_body, wrt_body = body_of_frame(of_frame, graph), body_of_frame(wrt_frame, graph)
-        if self.rigid_root[of_body] != self.rigid_root[wrt_body]:
-            return None
-        relations = {pose for body in self.bodies.values() for pose in body.poses}
-        for joint in self.joints.values():
-            if not isinstance(joint, RevoluteJointModel):
-                relations |= joint.poses
-        pose = resolve_pose(
-            of_frame,
-            wrt_frame,
-            graph,
-            relations,
-            self.pose_coords,
-            self.sampled_coords,
-        )
-        if pose is None:
-            raise ConstraintViolation(
-                "kinematics", f"no pose places frame '{of_frame}' relative to frame '{wrt_frame}'"
-            )
-        return pose
-
 
 def kinematic_trees(graph: Graph) -> list[KinematicTreeModel]:
     """Read all top-level kinematic components from the graph. A body the scene only
@@ -1127,9 +1067,8 @@ class KinematicGraphModel(ModelBase):
         self.trees = tuple(tree for tree in built if tree.root in roots)
         self.tree_of = {body: tree for tree in self.trees for body in tree.bodies}
 
-        index = built[0] if built else _KinematicIndex(graph)
-        self.pose_coords = index.pose_coords
-        self.sampled_coords = index.sampled_coords
+        self.pose_coords = built[0].pose_coords if built else {}
+        self.sampled_coords = built[0].sampled_coords if built else {}
 
         # a jointed body belongs to its tree; the rest are placed, not articulated
         self.free_bodies = {

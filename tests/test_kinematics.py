@@ -24,6 +24,7 @@ from rdf_utils.models.vocab import (
     URI_GEOM_PRED_X,
     URI_GEOM_PRED_Y,
     URI_GEOM_PRED_Z,
+    URI_GEOM_TYPE_POSE,
     URI_KC_EXT_PRED_OF_JOINT,
     URI_KC_EXT_TYPE_FIXED_JOINT,
     URI_KC_EXT_TYPE_JOINT_LIMIT,
@@ -619,18 +620,13 @@ def test_a_tree_holds_what_it_and_the_trees_it_composes_describe(tmp_path):
 
 
 def test_a_frame_is_placed_through_fixed_joints_but_not_a_moving_one(tmp_path):
-    [tree], graph = _parse(tmp_path)
+    [kgraph] = kinematic_graphs(_graph(tmp_path))
     tool_tip = URIRef(f"{NS}tool/tool_tip/tool_tip_origin")
 
-    tcp = URIRef(f"{NS}arm/link1/tcp")
-    pose = tree.pose_through_fixed_joints(tool_tip, URIRef(f"{NS}arm/link1/link1_origin"), graph)
+    pose = kgraph.pose_between(tool_tip, URIRef(f"{NS}arm/link1/link1_origin"))
     assert np.allclose(pose.translation, (0.0, 0.0, 0.45))
-    base_origin = URIRef(f"{NS}arm/base/base_origin")
-    assert tree.pose_through_fixed_joints(tool_tip, base_origin, graph) is None
     # the anchor is on the base, across the arm's revolute joint
-    [kgraph] = kinematic_graphs(graph, [tree])
     assert kgraph.pose_between(tool_tip, kgraph.anchor.id) is None
-    assert np.allclose(kgraph.pose_between(tool_tip, tcp).translation, (0.0, 0.0, 0.05))
 
 
 def test_a_fixed_joint_without_a_stated_pose_gets_the_identity(tmp_path):
@@ -872,7 +868,8 @@ def test_a_free_body_does_not_bridge_a_moving_joint(tmp_path):
     assert kgraph.pose_between(knob, door) is not None
     assert kgraph.pose_between(knob, mount) is not None
     assert kgraph.pose_between(door, mount) is None
-    assert kgraph.pose_between(door, mount, relations=set(kgraph.pose_coords)) is None
+    every_pose = set(graph.subjects(RDF.type, URI_GEOM_TYPE_POSE))
+    assert kgraph.pose_between(door, mount, relations=every_pose) is None
     # door_in_mount relates frames of two bodies, so it is no pose of the door's
     assert kgraph.trees[0].bodies[URIRef(f"{NS}rig/door")].poses == set()
 

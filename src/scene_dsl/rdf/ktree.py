@@ -82,6 +82,7 @@ from rdflib import RDF, XSD, Graph, Literal, URIRef
 from scene_dsl.classes.ktree import (
     Actuation,
     FixedJoint,
+    FixedJointPose,
     JointBase,
     JointLimits,
     JointMimicSpec,
@@ -93,6 +94,7 @@ from scene_dsl.classes.ktree import (
 from scene_dsl.rdf.geom import (
     ANGLE_UNITS,
     add_frame,
+    add_pose,
     add_position_coord,
 )
 from scene_dsl.rdf.shapes import add_shape
@@ -320,6 +322,13 @@ def add_joint(graph: Graph, joint: JointBase) -> None:
         graph.add((joint.uri, RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT))
         graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, joint.parent_frame.uri))
         graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, joint.child_frame.uri))
+        attachments = {joint.parent_frame.uri, joint.child_frame.uri}
+        if not any(
+            {frame.uri, (pose.wrt or frame.default_frame).uri} == attachments
+            for frame in (joint.parent_frame, joint.child_frame)
+            for pose in frame.poses
+        ):
+            add_pose(graph=graph, pose=FixedJointPose(joint))
         return
 
     if isinstance(joint, RevoluteJoint):

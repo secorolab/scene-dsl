@@ -621,9 +621,7 @@ def test_a_frame_is_placed_through_fixed_joints_but_not_a_moving_one(tmp_path):
     [tree], graph = _parse(tmp_path)
     tool_tip = URIRef(f"{NS}tool/tool_tip/tool_tip_origin")
 
-    # tool_on_arm states no pose, so its attachment frames coincide
-    tcp, tool_origin = URIRef(f"{NS}arm/link1/tcp"), URIRef(f"{NS}tool/tool_base/tool_origin")
-    assert tree.coincident == {tool_origin: tcp}
+    tcp = URIRef(f"{NS}arm/link1/tcp")
     pose = tree.pose_through_fixed_joints(tool_tip, URIRef(f"{NS}arm/link1/link1_origin"), graph)
     assert np.allclose(pose.translation, (0.0, 0.0, 0.45))
     base_origin = URIRef(f"{NS}arm/base/base_origin")
@@ -632,6 +630,30 @@ def test_a_frame_is_placed_through_fixed_joints_but_not_a_moving_one(tmp_path):
     [kgraph] = kinematic_graphs(graph, [tree])
     assert kgraph.pose_between(tool_tip, kgraph.anchor.id) is None
     assert np.allclose(kgraph.pose_between(tool_tip, tcp).translation, (0.0, 0.0, 0.05))
+
+
+def test_a_fixed_joint_without_a_stated_pose_gets_the_identity(tmp_path):
+    [tree], graph = _parse(tmp_path)
+    tool_on_arm = URIRef(f"{NS}arm_tool/tool_on_arm")
+    pose = URIRef(f"{tool_on_arm}-pose")
+    tcp, tool_origin = URIRef(f"{NS}arm/link1/tcp"), URIRef(f"{NS}tool/tool_base/tool_origin")
+
+    assert tree.joints[tool_on_arm].poses == {pose}
+    transform = get_transform_between_frames(tool_origin, tcp, graph)
+    assert np.allclose(transform.as_matrix(), np.eye(4))
+
+    graph.remove((pose, None, None))
+    with pytest.raises(ConstraintViolation, match="states no pose between its attachment frames"):
+        kinematic_trees(graph)
+
+
+def test_a_fixed_joint_keeps_the_pose_its_frames_state(tmp_path):
+    [tree] = kinematic_trees(_graph(tmp_path, scenex=RIG))
+    for joint, pose in (
+        ("rig/camera_on_mount", BRACKET_IN_MOUNT),
+        ("rig/flash_on_camera", "rig/flash/flash_origin/flash_in_lens"),
+    ):
+        assert tree.joints[URIRef(f"{NS}{joint}")].poses == {URIRef(f"{NS}{pose}")}
 
 
 def test_a_mount_is_the_fixed_joint_a_body_hangs_by(tmp_path):

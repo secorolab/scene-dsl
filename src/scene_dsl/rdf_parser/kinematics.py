@@ -168,13 +168,11 @@ def resolve_pose(
     relations: set[URIRef],
     pose_coords: dict[URIRef, PoseCoordModel],
     sampled_coords: dict[URIRef, bool],
-    coincident: dict[URIRef, URIRef] | None = None,
 ) -> RigidTransform | list[PoseCoordModel] | None:
     """Resolve the pose between two frames using the permitted pose relations.
 
     Reuse indexed coordinate models and sampling statuses. Read coordinate
     models and sampling statuses from the graph only if they are not indexed.
-    The path passes between coincident frames without a pose relation.
 
     Returns:
         The composed rigid transformation, a list of unsampled pose
@@ -191,7 +189,6 @@ def resolve_pose(
         graph,
         reverse=True,
         relations=relations,
-        coincident=coincident,
     )
     if path is None:
         return None
@@ -208,7 +205,7 @@ def resolve_pose(
         if coord.id not in sampled_coords:
             sampled_coords[coord.id] = is_sampled(coord, graph)
     unsampled = [coord for coord in coords if not sampled_coords[coord.id]]
-    return unsampled or compose_pose_coords(of_frame, coords, graph, coincident=coincident)
+    return unsampled or compose_pose_coords(of_frame, coords, graph)
 
 
 @dataclass
@@ -896,8 +893,7 @@ class KinematicTreeModel(ModelBase):
     """One directed kinematic component, including all composed trees.
 
     rigid_root maps each body to the topmost body it hangs from by fixed joints alone: two bodies
-    with the same one are rigidly connected. coincident maps the attachment frames of the fixed
-    joints that state no pose to one representative frame.
+    with the same one are rigidly connected.
     """
 
     root_frame: FrameModel
@@ -914,7 +910,6 @@ class KinematicTreeModel(ModelBase):
     chain_paths: dict[URIRef, tuple[URIRef, ...]]
     composed_trees: dict[URIRef, ComposedTree]
     rigid_root: dict[URIRef, URIRef]
-    coincident: dict[URIRef, URIRef]
     pose_coords: dict[URIRef, PoseCoordModel]
     sampled_coords: dict[URIRef, bool]
 
@@ -948,7 +943,6 @@ class KinematicTreeModel(ModelBase):
         self.declaring_tree = _declaring_trees(component, self.composed_trees, default=self.id)
 
         self.rigid_root = {}
-        self.coincident = {}
         for body in self.topological_order:
             joint = self.joints.get(self.parent_joint.get(body))
             if joint is None or isinstance(joint, RevoluteJointModel):
@@ -957,9 +951,10 @@ class KinematicTreeModel(ModelBase):
             parent = self.parent[body]
             self.rigid_root[body] = self.rigid_root[parent]
             if not joint.poses:
-                parent_frame = joint.frame_on(parent)
-                representative = self.coincident.get(parent_frame, parent_frame)
-                self.coincident[joint.frame_on(body)] = representative
+                raise ConstraintViolation(
+                    "kinematics",
+                    f"fixed joint '{joint.id}' states no pose between its attachment frames",
+                )
 
     def path(self, chain: KinematicChainModel) -> tuple[URIRef, ...]:
         """The joints of a chain, root outwards, as the walk out of this root ordered them."""
@@ -990,12 +985,9 @@ class KinematicTreeModel(ModelBase):
         parent_frame, child_frame = joint.frame_on(parent), joint.frame_on(child)
         across = RigidTransform.identity()
         if not isinstance(joint, RevoluteJointModel):
-            # Assume coincident attachment frames if no direct pose is specified.
-            posed = resolve_pose(
+            across = resolve_pose(
                 child_frame, parent_frame, graph, joint.poses, self.pose_coords, self.sampled_coords
             )
-            if posed is not None:
-                across = posed
         elif joint.offset is not None:
             offset = get_translation_between_points(
                 FrameModel(child_frame, graph).origin, FrameModel(parent_frame, graph).origin, graph
@@ -1041,7 +1033,6 @@ class KinematicTreeModel(ModelBase):
             relations,
             self.pose_coords,
             self.sampled_coords,
-            self.coincident,
         )
         if pose is None:
             raise ConstraintViolation(
@@ -1108,7 +1099,6 @@ class KinematicGraphModel(ModelBase):
     tree_of: dict[URIRef, KinematicTreeModel]
     body_by_frame: dict[URIRef, URIRef]
     permitted_poses: set[URIRef]
-    coincident: dict[URIRef, URIRef]
     pose_coords: dict[URIRef, PoseCoordModel]
     sampled_coords: dict[URIRef, bool]
     graph: Graph
@@ -1149,10 +1139,8 @@ class KinematicGraphModel(ModelBase):
         }
 
         bodies = dict(self.free_bodies)
-        self.coincident = {}
         for tree in self.trees:
             bodies.update(tree.bodies)
-            self.coincident.update(tree.coincident)
         self.body_by_frame = {
             frame: body for body, model in bodies.items() for frame in model.frames
         }
@@ -1211,7 +1199,6 @@ class KinematicGraphModel(ModelBase):
             self.permitted_poses if relations is None else relations & self.permitted_poses,
             self.pose_coords,
             self.sampled_coords,
-            self.coincident,
         )
 
     def mount(self, body: URIRef) -> Mount | None:

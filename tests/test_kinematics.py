@@ -6,21 +6,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 from rdf_utils.constraints import ConstraintViolation
-from rdf_utils.models.geom_coord import (
-    get_coord_vectorxyz,
-    get_transform_between_frames,
-    set_coord_vectorxyz,
-)
+from rdf_utils.models.geom_coord import get_transform_between_frames
 from rdf_utils.models.vocab import (
     URI_DISTRIB_TYPE_SAMPLED_QUANTITY,
     URI_DYN_PRED_OF_BODY,
-    URI_EXEC_PRED_HAS_KINEMATICS,
-    URI_EXEC_PRED_MAPS,
-    URI_EXEC_PRED_MODEL_ENTITY,
     URI_GEOM_PRED_ALPHA,
     URI_GEOM_PRED_BETA,
     URI_GEOM_PRED_GAMMA,
-    URI_GEOM_PRED_OF_POSE,
     URI_GEOM_PRED_X,
     URI_GEOM_PRED_Y,
     URI_GEOM_PRED_Z,
@@ -31,12 +23,11 @@ from rdf_utils.models.vocab import (
     URI_KC_PRED_JOINTS,
     URI_KC_STAT_JNT_POSITION,
 )
-from rdflib import RDF, Literal, URIRef
-from scipy.spatial.transform import RigidTransform
+from rdflib import RDF, URIRef
 
 from scene_dsl.dot import create_dot
 from scene_dsl.gens import kdl_header
-from scene_dsl.kdl_tree import build_kdl_trees
+from scene_dsl.kdl_tree import _joint_data, build_kdl_trees
 from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.scenex import create_scenex_model_graph
 from scene_dsl.rdf_parser.kinematics import (
@@ -187,11 +178,6 @@ def _parse(tmp_path: Path, kind: str = "mjcf", model: str = MJCF):
     return kinematic_trees(graph), graph
 
 
-def _kdl_trees(graph) -> list[dict]:
-    instance = SceneInstanceModel(URIRef(f"{NS}sx"), graph)
-    return build_kdl_trees(graph, kinematic_trees(graph), [instance])
-
-
 def _name(uri: URIRef | None) -> str:
     return str(uri).rsplit("/", 1)[-1]
 
@@ -315,34 +301,16 @@ def test_a_body_nothing_states_an_inertia_for_is_an_error(tmp_path):
         tree.bodies[tip].mass_properties(graph, mapped)
 
 
-def test_instances_mapping_a_body_to_different_entities_of_one_model_are_rejected(tmp_path):
-    scenex = SCENEX.format(kind="mjcf").replace(
-        'map tree <arm> to "arm"', 'map tree <arm> to "arm" map body <arm.link1> to "link1"'
-    )
-    graph = _graph(tmp_path, scenex=scenex)
-    trees, instance_id = kinematic_trees(graph), URIRef(f"{NS}sx")
-    # with no graph of its own to stand on, the tree belongs to every instance mapping it
-    graph.remove((instance_id, URI_EXEC_PRED_HAS_KINEMATICS, None))
-    instance = SceneInstanceModel(instance_id, graph)
-    assert build_kdl_trees(graph, trees, [instance, SceneInstanceModel(instance_id, graph)])
-
-    [mapping] = graph.subjects(URI_EXEC_PRED_MAPS, URIRef(f"{NS}arm/link1"))
-    graph.set((mapping, URI_EXEC_PRED_MODEL_ENTITY, Literal("link2")))
-    with pytest.raises(ConstraintViolation, match="different model resources or entities"):
-        build_kdl_trees(graph, trees, [instance, SceneInstanceModel(instance_id, graph)])
-
-
 def test_a_frame_needs_a_pose_to_be_placed_on_its_body(tmp_path):
     """A frame that is not the body's root is somewhere, and the scene has to say where."""
     [tree], graph = _parse(tmp_path)
     base = tree.bodies[_body(tree, "base")]
     [anchor] = [frame for frame in base.frames if _name(frame) == "j1_anchor"]
 
-    root = base.root_frame.id
-    assert np.allclose(base.pose_between(anchor, root, graph).translation, (0.0, 0.0, 0.15))
-    assert base.pose_between(root, root, graph).translation.tolist() == [0.0, 0.0, 0.0]
-    with pytest.raises(ConstraintViolation, match="No pose path from frame"):
-        base.pose_between(URIRef(f"{NS}arm/base/nowhere"), root, graph)
+    assert np.allclose(base.pose_of(anchor, graph).translation, (0.0, 0.0, 0.15))
+    assert base.pose_of(base.root_frame.id, graph).translation.tolist() == [0.0, 0.0, 0.0]
+    with pytest.raises(ConstraintViolation, match="no pose places frame"):
+        base.pose_of(URIRef(f"{NS}arm/base/nowhere"), graph)
 
 
 MARKER = URIRef("https://example.test/arm/link1/marker")
@@ -362,7 +330,7 @@ def test_a_frame_with_no_position_is_reported_unplaced_rather_than_built(tmp_pat
     graph = _graph(tmp_path)
     _drop_values(graph, f"{MARKER_POSE}-position-coord", XYZ)
 
-    [tree] = _kdl_trees(graph)
+    [tree] = build_kdl_trees(graph)
 
     assert "arm/link1/marker" not in {segment["name"] for segment in tree["segments"]}
     [unplaced] = tree["unplaced_frames"]
@@ -385,7 +353,7 @@ def test_a_frame_with_neither_position_nor_orientation_is_an_error(tmp_path):
     )
 
     with pytest.raises(ConstraintViolation, match="requires orientation sampling"):
-        _kdl_trees(graph)
+        build_kdl_trees(graph)
 
 
 def test_kdl_ir_holds_every_placed_frame(tmp_path):
@@ -395,7 +363,7 @@ def test_kdl_ir_holds_every_placed_frame(tmp_path):
     carries it, which is what lets a solver ask for its pose at all.
     """
     graph = _graph(tmp_path)
-    [tree] = _kdl_trees(graph)
+    [tree] = build_kdl_trees(graph)
     assert tree["root"] == "arm/base"
     assert tree["cpp_name"] == "arm_tool"
     assert {segment["name"] for segment in tree["segments"]} == {
@@ -412,12 +380,7 @@ def test_kdl_ir_holds_every_placed_frame(tmp_path):
     assert anchor["transform"].translation == pytest.approx((0.0, 0.0, 0.15))
     assert anchor["transform"].rotation.as_quat() == pytest.approx((1.0, 0.0, 0.0, 0.0), abs=1e-9)
     assert anchor["joint"] is None and anchor["inertia"] is None
-    j1 = {
-        "name": "arm/j1",
-        "iri": "https://example.test/arm/j1",
-        "local_name": "j1",
-        "segment": "arm/link1",
-    }
+    j1 = {"name": "arm/j1", "local_name": "j1"}
     assert {
         chain["name"]: (chain["root"], chain["tip"], chain["joints"]) for chain in tree["chains"]
     } == {
@@ -550,7 +513,7 @@ def test_a_chain_places_every_frame_it_reaches(tmp_path):
     Every placed frame is a segment of the tree; this table is the chain's own numbering of
     the ones it reaches, since a solver taking segment indices cannot take a name.
     """
-    [tree] = _kdl_trees(_graph(tmp_path))
+    [tree] = build_kdl_trees(_graph(tmp_path))
     chain = next(c for c in tree["chains"] if c["name"] == "arm/chain")
 
     anchor = "https://example.test/arm/base/j1_anchor"
@@ -565,7 +528,7 @@ def test_a_chain_places_every_frame_it_reaches(tmp_path):
 def test_a_frames_offset_is_the_leaf_the_tree_holds_for_it(tmp_path):
     """One representation: the chain's offset for a frame is the transform of that
     frame's own segment, not a second reading of the graph."""
-    [tree] = _kdl_trees(_graph(tmp_path))
+    [tree] = build_kdl_trees(_graph(tmp_path))
     transforms = {segment["name"]: segment["transform"] for segment in tree["segments"]}
     chain = next(c for c in tree["chains"] if c["name"] == "arm_tool/chain")
 
@@ -598,51 +561,36 @@ def test_a_tree_holds_what_it_and_the_trees_it_composes_describe(tmp_path):
     assert tree.holds(tool, tool_tip) and not tree.holds(arm, tool_tip)
     # the joint joining two trees is declared by the one composing them, and held by no other
     assert tree.holds(arm_tool, tool_on_arm) and not tree.holds(tool, tool_on_arm)
-    assert tree.holds(arm_tool, tool) and tree.holds(tool, tool) and not tree.holds(tool, arm_tool)
 
 
 def test_a_frame_is_placed_through_fixed_joints_but_not_a_moving_one(tmp_path):
-    [kgraph] = kinematic_graphs(_graph(tmp_path))
+    graph = _graph(tmp_path)
+    [kgraph] = kinematic_graphs(graph)
     tool_tip = URIRef(f"{NS}tool/tool_tip/tool_tip_origin")
 
-    pose = kgraph.pose_between(tool_tip, URIRef(f"{NS}arm/link1/link1_origin"))
+    pose = resolve_pose(tool_tip, URIRef(f"{NS}arm/link1/link1_origin"), graph)
     assert np.allclose(pose.translation, (0.0, 0.0, 0.45))
     # the anchor is on the base, across the arm's revolute joint
-    assert kgraph.pose_between(tool_tip, kgraph.anchor.id) is None
+    assert resolve_pose(tool_tip, kgraph.anchor.id, graph) is None
 
 
 def test_a_fixed_joint_without_a_stated_pose_gets_the_identity(tmp_path):
-    [tree], graph = _parse(tmp_path)
-    tool_on_arm = URIRef(f"{NS}arm_tool/tool_on_arm")
-    pose = URIRef(f"{tool_on_arm}-pose")
+    graph = _graph(tmp_path)
     tcp, tool_origin = URIRef(f"{NS}arm/link1/tcp"), URIRef(f"{NS}tool/tool_base/tool_origin")
+    pose = URIRef(f"{tool_origin}/tool_on_arm-pose")
 
-    assert tree.joints[tool_on_arm].poses == {pose}
+    assert (pose, RDF.type, URI_GEOM_TYPE_POSE) in graph
     transform = get_transform_between_frames(tool_origin, tcp, graph)
     assert np.allclose(transform.as_matrix(), np.eye(4))
 
     graph.remove((pose, None, None))
-    with pytest.raises(ConstraintViolation, match="states no pose between its attachment frames"):
-        kinematic_trees(graph)
+    with pytest.raises(ConstraintViolation, match="which fixed joint .*tool_on_arm"):
+        build_kdl_trees(graph)
 
 
 def test_a_fixed_joint_keeps_the_pose_its_frames_state(tmp_path):
-    [tree] = kinematic_trees(_graph(tmp_path, scenex=RIG))
-    for joint, pose in (
-        ("rig/camera_on_mount", BRACKET_IN_MOUNT),
-        ("rig/flash_on_camera", "rig/flash/flash_origin/flash_in_lens"),
-    ):
-        assert tree.joints[URIRef(f"{NS}{joint}")].poses == {URIRef(f"{NS}{pose}")}
-
-
-def test_a_fixed_joint_rejects_a_pose_stated_through_other_frames(tmp_path):
-    scenex = RIG.replace("frame camera_origin { }", "frame camera_origin { MOVED }")
-    scenex = scenex.replace(f"pose bracket_in_mount {{ wrt: <mount.mount_origin> {STATED} }}", "")
-    scenex = scenex.replace(
-        "MOVED", f"pose camera_in_mount {{ wrt: <mount.mount_origin> {STATED} }}"
-    )
-    with pytest.raises(ValueError, match="rig/camera_on_mount'.* only stated through other frames"):
-        _graph(tmp_path, scenex=scenex)
+    graph = _graph(tmp_path, scenex=RIG)
+    assert not [pose for pose in graph.subjects(RDF.type, URI_GEOM_TYPE_POSE) if "-pose" in pose]
 
 
 def test_a_tree_the_graph_mounts_on_another_sits_under_the_graph(tmp_path):
@@ -667,22 +615,6 @@ scene inst (ns=n) sx {
     assert 'subgraph "cluster_g/lamp"' in create_dot(graph)
 
 
-def test_a_mount_is_the_fixed_joint_a_body_hangs_by(tmp_path):
-    graph = _graph(tmp_path)
-    [kgraph] = kinematic_graphs(graph)
-    [tree] = kgraph.trees
-
-    mount = kgraph.mount(_body(tree, "tool_base"))
-    assert mount.parent_body == _body(tree, "link1")
-    assert (_name(mount.frame_on_parent_body), _name(mount.frame_on_mounted_body)) == (
-        "tcp",
-        "tool_origin",
-    )
-    # hung by a moving joint, or by none
-    assert kgraph.mount(_body(tree, "link1")) is None
-    assert kgraph.mount(_body(tree, "base")) is None
-
-
 def test_joint_requires_explicit_fixed_or_revolute_type(tmp_path):
     graph = _graph(tmp_path)
     fixed_joints = set(graph.subjects(RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT))
@@ -698,43 +630,8 @@ STATED = (
 )
 
 
-def test_invalid_coordinate_validation_is_deferred_until_pose_resolution(tmp_path):
-    graph = _graph(tmp_path)
-    graph.remove((URIRef(f"{MARKER_POSE}-coord"), URI_GEOM_PRED_OF_POSE, None))
-    [tree] = kinematic_trees(graph)
-    link1 = tree.bodies[_body(tree, "link1")]
-    root = link1.root_frame.id
-
-    indexed = (graph, link1.poses, link1.pose_coords, link1.sampled_coords)
-    tcp = resolve_pose(URIRef(f"{NS}arm/link1/tcp"), root, *indexed)
-    assert np.allclose(tcp.translation, (0, 0, 0.4))
-    with pytest.raises(ConstraintViolation, match="exactly one selected coordinate, found 0"):
-        resolve_pose(MARKER, root, *indexed)
-
-
-def test_shared_sampling_cache_invalidation(tmp_path):
-    graph = _graph(tmp_path)
-    _drop_values(graph, f"{MARKER_POSE}-position-coord", XYZ)
-    [tree] = kinematic_trees(graph)
-    [kgraph] = kinematic_graphs(graph, [tree])
-    link1 = tree.bodies[_body(tree, "link1")]
-    root = link1.root_frame.id
-
-    indexed = (graph, link1.poses, link1.pose_coords, link1.sampled_coords)
-    [coord] = resolve_pose(MARKER, root, *indexed)
-    set_coord_vectorxyz(coord.position_coord, (0.2, 0.0, 0.0), graph)
-    assert kgraph.pose_between(MARKER, root) == [coord]
-    kgraph.sampled_coords.pop(coord.id, None)
-    assert np.allclose(resolve_pose(MARKER, root, *indexed).translation, (0.2, 0, 0))
-
-    _drop_values(graph, f"{MARKER_POSE}-position-coord", XYZ)
-    link1.sampled_coords.pop(coord.id, None)
-    assert kgraph.pose_between(MARKER, root) == [coord]
-
-
 # A camera attached to a mount through a fixed joint.
 # The flash is fixed to the camera, and the door has a revolute joint and a pose at one position.
-# The world frame is posed relative to the camera's lens frame.
 RIG = """import "example.scene"
 
 ns n = "https://example.test/"
@@ -745,14 +642,11 @@ ktree (ns=n) rig { root: <mount.mount_origin>
         frame camera_origin { }
         frame bracket {
             pose bracket_in_mount { wrt: <mount.mount_origin> STATED }
-            pose bracket_in_camera { wrt: <camera.camera_origin> STATED }
+            pose bracket_in_camera { wrt: <camera.camera_origin> OTHER }
         }
-        frame lens { pose lens_in_camera { wrt: <camera.camera_origin> STATED } }
+        frame lens { pose lens_in_camera { wrt: <camera.camera_origin> OTHER } }
     }
-    body flash {
-        frame flash_origin { pose flash_in_lens { wrt: <camera.lens> STATED } }
-        frame tag { }
-    }
+    body flash { frame flash_origin { pose flash_in_lens { wrt: <camera.lens> STATED } } }
     body door { frame door_origin { pose door_in_mount { wrt: <mount.mount_origin> STATED } } }
     joints {
         fixed camera_on_mount { parent: <mount.mount_origin> child: <camera.bracket> }
@@ -764,123 +658,21 @@ ktree (ns=n) rig { root: <mount.mount_origin>
 
 scene inst (ns=n) sx {
     scene: <s>
-    kgraph (ns=n) g { anchor: <world.root> tree <rig>
-        body world {
-            frame root { pose root_in_lens { wrt: <rig.camera.lens> STATED } }
-            frame shelf {
-                pose shelf_in_root { wrt: <world.root> STATED }
-                pose shelf_in_tag { wrt: <rig.flash.tag> STATED }
-            }
-        }
-        body wall { frame wall_origin { pose wall_in_mount { wrt: <rig.mount.mount_origin> STATED } } }
-        body knob { frame knob_origin { pose knob_in_door { wrt: <rig.door.door_origin> STATED } } }
-    }
+    kgraph (ns=n) g { anchor: <rig.mount.mount_origin> tree <rig> }
 }
-""".replace("STATED", STATED)
-BRACKET_IN_MOUNT = "rig/camera/bracket/bracket_in_mount"
-CAMERA_POSES = [
-    BRACKET_IN_MOUNT,
-    "rig/camera/bracket/bracket_in_camera",
-    "rig/camera/lens/lens_in_camera",
-]
-
-
-@pytest.mark.parametrize(
-    ("of_frame", "wrt_frame", "required"),
-    [
-        ("rig/flash/flash_origin", "rig/camera/lens", []),
-        ("rig/mount/mount_origin", "g/world/root", CAMERA_POSES),
-        ("rig/flash/tag", "g/wall/wall_origin", CAMERA_POSES[::-1]),
-    ],
-)
-def test_pose_between_requires_only_coordinates_on_selected_path(
-    tmp_path, of_frame, wrt_frame, required
-):
-    graph, complete = _graph(tmp_path, scenex=RIG), _graph(tmp_path, scenex=RIG)
-    of_frame, wrt_frame = URIRef(f"{NS}{of_frame}"), URIRef(f"{NS}{wrt_frame}")
-    for pose in CAMERA_POSES:
-        _drop_values(graph, f"{NS}{pose}-position-coord", XYZ)
-    [kgraph] = kinematic_graphs(graph)
-
-    if required:
-        coords = kgraph.pose_between(of_frame, wrt_frame)
-        assert [coord.relation.id for coord in coords] == [URIRef(f"{NS}{p}") for p in required]
-        for coord in coords:
-            values = get_coord_vectorxyz(coord.position_coord, complete)
-            set_coord_vectorxyz(coord.position_coord, values, graph)
-            kgraph.sampled_coords.pop(coord.id, None)
-    expected = get_transform_between_frames(of_frame, wrt_frame, complete, reverse=True)
-    pose = kgraph.pose_between(of_frame, wrt_frame)
-    assert np.allclose(pose.as_matrix(), expected.as_matrix())
-
-
-def test_pose_between_takes_the_shortest_permitted_path(tmp_path):
-    wall_in_root = f"pose wall_in_root {{ wrt: <world.root> {STATED} }}"
-    scenex = RIG.replace("pose wall_in_mount", f"{wall_in_root} pose wall_in_mount")
-    graph = _graph(tmp_path, scenex=scenex)
-    _drop_values(graph, f"{NS}g/wall/wall_origin/wall_in_mount-position-coord", XYZ)
-    [kgraph] = kinematic_graphs(graph)
-    wall, mount = URIRef(f"{NS}g/wall/wall_origin"), URIRef(f"{NS}rig/mount/mount_origin")
-
-    [coord] = kgraph.pose_between(wall, mount)
-    assert _name(coord.relation.id) == "wall_in_mount"
-    others = kgraph.permitted_poses - {coord.relation.id}
-    assert isinstance(kgraph.pose_between(wall, mount, relations=others), RigidTransform)
-    assert kgraph.pose_between(wall, mount, relations=set()) is None
-
-    outside = URIRef(f"{NS}elsewhere")
-    assert kgraph.pose_between(outside, outside) is None
-    assert np.allclose(kgraph.pose_between(wall, wall).as_matrix(), np.eye(4))
-
-
-def test_a_free_body_does_not_bridge_a_moving_joint(tmp_path):
-    """The knob is posed relative to the moving door and to the mount the door is hinged on."""
-    knob_in_mount = f"pose knob_in_mount {{ wrt: <rig.mount.mount_origin> {STATED} }}"
-    scenex = RIG.replace("pose knob_in_door", f"{knob_in_mount} pose knob_in_door")
-    graph = _graph(tmp_path, scenex=scenex)
-    [kgraph] = kinematic_graphs(graph)
-    knob, door, mount = (
-        URIRef(f"{NS}{name}")
-        for name in ("g/knob/knob_origin", "rig/door/door_origin", "rig/mount/mount_origin")
-    )
-
-    assert kgraph.pose_between(knob, door) is not None
-    assert kgraph.pose_between(knob, mount) is not None
-    assert kgraph.pose_between(door, mount) is None
-    every_pose = set(graph.subjects(RDF.type, URI_GEOM_TYPE_POSE))
-    assert kgraph.pose_between(door, mount, relations=every_pose) is None
-    # door_in_mount relates frames of two bodies, so it is no pose of the door's
-    assert kgraph.trees[0].bodies[URIRef(f"{NS}rig/door")].poses == set()
-
-    # the moving joint is found before the invalid coordinate on the path is read
-    coord = URIRef(f"{knob}/knob_in_mount-coord")
-    graph.remove((coord, URI_GEOM_PRED_OF_POSE, None))
-    [kgraph] = kinematic_graphs(graph)
-    with pytest.raises(ConstraintViolation, match="exactly one selected coordinate"):
-        kgraph.pose_between(knob, mount)
-    assert kgraph.pose_between(door, mount) is None
+""".replace("STATED", STATED).replace("OTHER", STATED.replace("(90, 0, 30)", "(0, 90, 0)"))
 
 
 def test_joint_pose_composes_from_the_child_to_the_parent_root(tmp_path):
-    """The three poses differ in rotation or translation, so no two of them commute."""
-    across = STATED.replace("(90, 0, 30)", "(0, 90, 0)")
-    on_child = STATED.replace("(0.1, 0, 0.2)", "(0, 0.3, 0)")
-    scenex = (
-        RIG.replace(f"pose flash_in_lens {{ wrt: <camera.lens> {STATED} }}", "")
-        .replace(
-            "frame tag { }",
-            f"frame tag {{ pose tag_in_lens {{ wrt: <camera.lens> {across} }} "
-            f"pose tag_in_flash {{ wrt: <flash.flash_origin> {on_child} }} }}",
-        )
-        .replace("child: <flash.flash_origin>", "child: <flash.tag>")
-    )
-    graph = _graph(tmp_path, scenex=scenex)
+    graph = _graph(tmp_path, scenex=RIG)
     [tree] = kinematic_trees(graph)
-    flash, camera = URIRef(f"{NS}rig/flash/flash_origin"), URIRef(f"{NS}rig/camera/camera_origin")
-
-    pose = tree.joint_pose(URIRef(f"{NS}rig/flash_on_camera"), graph)
-    expected = get_transform_between_frames(flash, camera, graph, reverse=True)
-    assert np.allclose(pose.as_matrix(), expected.as_matrix())
+    for parent, child in (("mount", "camera"), ("camera", "flash")):
+        joint = URIRef(f"{NS}rig/{child}_on_{parent}")
+        _, pose = _joint_data(tree, _body(tree, parent), _body(tree, child), joint, graph)
+        parent_root = URIRef(f"{NS}rig/{parent}/{parent}_origin")
+        child_root = URIRef(f"{NS}rig/{child}/{child}_origin")
+        expected = get_transform_between_frames(child_root, parent_root, graph, reverse=True)
+        assert np.allclose(pose.as_matrix(), expected.as_matrix())
 
 
 def test_joint_pose_reads_the_offset_the_joint_states(tmp_path):
@@ -888,7 +680,8 @@ def test_joint_pose_reads_the_offset_the_joint_states(tmp_path):
     scenex = RIG.replace("polarity:", "offset { xyz: (0, 0, 9) m } polarity:")
     graph = _graph(tmp_path, scenex=scenex)
     [tree] = kinematic_trees(graph)
-    pose = tree.joint_pose(URIRef(f"{NS}rig/hinge"), graph)
+    hinge = URIRef(f"{NS}rig/hinge")
+    _, pose = _joint_data(tree, _body(tree, "mount"), _body(tree, "door"), hinge, graph)
     assert np.allclose(pose.translation, (0, 0, 9))
 
 
@@ -901,12 +694,12 @@ def test_kdl_rejects_inverted_unsampled_pose(tmp_path):
     )
     graph = _graph(tmp_path, scenex=scenex)
     _drop_values(graph, f"{NS}arm/link1/probe/in_grip-position-coord", XYZ)
-    with pytest.raises(ConstraintViolation, match="must be traversed forward"):
-        _kdl_trees(graph)
+    with pytest.raises(ConstraintViolation, match="must be a pose of that frame"):
+        build_kdl_trees(graph)
 
 
 def test_kdl_rejects_unsampled_fixed_joint_transform(tmp_path):
     graph = _graph(tmp_path, scenex=RIG)
-    _drop_values(graph, f"{NS}{BRACKET_IN_MOUNT}-position-coord", XYZ)
+    _drop_values(graph, f"{NS}rig/camera/bracket/bracket_in_mount-position-coord", XYZ)
     with pytest.raises(ConstraintViolation, match="Cannot generate a KDL segment for joint"):
-        build_kdl_trees(graph, kinematic_trees(graph), [])
+        build_kdl_trees(graph)

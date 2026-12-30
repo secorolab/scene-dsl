@@ -11,7 +11,6 @@ from rdf_utils.models.vocab import (
     URI_ENV_PRED_OF_OBJ,
     URI_ENV_TYPE_MOD_OBJ,
     URI_ENV_TYPE_OBJ_MODEL,
-    URI_EXEC_PRED_HAS_KINEMATICS,
     URI_EXEC_PRED_HAS_MAPPING,
     URI_EXEC_PRED_HAS_MODELLED_AGN,
     URI_EXEC_PRED_HAS_MODELLED_OBJ,
@@ -251,7 +250,6 @@ def add_modelled_scene(
     if scene_inst.kgraph is not None:
         _ensure_unique_scene_uri(scene_inst.kgraph.uri, scene_inst, seen_model_uris)
         add_kinematic_graph(graph, scene_inst.kgraph, seen_trees=seen_ktrees)
-        graph.add((scene_inst.uri, URI_EXEC_PRED_HAS_KINEMATICS, scene_inst.kgraph.uri))
 
     for model in scene_inst.models:
         add_element_model(

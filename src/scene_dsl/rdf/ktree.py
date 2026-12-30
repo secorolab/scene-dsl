@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
-from rdf_utils.models.geom_rel import find_pose_path
 from rdf_utils.models.vocab import (
     URI_ACT_PRED_COMMAND_INTERFACE,
     URI_ACT_PRED_GEAR_RATIO,
@@ -80,10 +79,11 @@ from rdf_utils.models.vocab import (
 )
 from rdflib import RDF, XSD, Graph, Literal, URIRef
 
+from scene_dsl.classes.common import FloatVector
+from scene_dsl.classes.geom import OrientationCoord, PoseSpec, QuaternionOrientationSpec
 from scene_dsl.classes.ktree import (
     Actuation,
     FixedJoint,
-    FixedJointPose,
     JointBase,
     JointLimits,
     JointMimicSpec,
@@ -320,18 +320,27 @@ def add_joint(graph: Graph, joint: JointBase) -> None:
     graph.add((joint.uri, RDF.type, URI_KC_TYPE_JOINT))
 
     if isinstance(joint, FixedJoint):
+        parent, child = joint.parent_frame, joint.child_frame
         graph.add((joint.uri, RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT))
-        graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, joint.parent_frame.uri))
-        graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, joint.child_frame.uri))
-        path = find_pose_path(joint.child_frame.uri, joint.parent_frame.uri, graph, reverse=True)
-        if path is None:
-            add_pose(graph=graph, pose=FixedJointPose(joint))
-        elif len(path) > 1:
-            raise ValueError(
-                f"fixed joint '{joint.uri}': the pose between its attachment frames is only stated "
-                f"through other frames -- state it directly between '{joint.child_frame.uri}' and "
-                f"'{joint.parent_frame.uri}'"
+        graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, parent.uri))
+        graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, child.uri))
+        # A fixed joint's pose is stated between its two frames; unstated, they coincide.
+        if not any(pose.wrt is parent for pose in child.poses) and not any(
+            pose.wrt is child for pose in parent.poses
+        ):
+            identity = PoseSpec(
+                parent=child,
+                name=f"{joint.name}-pose",
+                wrt=parent,
+                position_spec=FloatVector(None, [0.0, 0.0, 0.0]),
+                length_unit="m",
+                orientation=OrientationCoord(
+                    None,
+                    "quat",
+                    QuaternionOrientationSpec(None, FloatVector(None, [0.0, 0.0, 0.0, 1.0])),
+                ),
             )
+            add_pose(graph=graph, pose=identity)
         return
 
     if isinstance(joint, RevoluteJoint):

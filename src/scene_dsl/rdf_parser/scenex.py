@@ -17,10 +17,9 @@ from rdf_utils.models.vocab import (
     URI_EXEC_PRED_HAS_MODELLED_OBJ,
     URI_EXEC_PRED_MODEL,
     URI_EXEC_TYPE_SCENE_INST,
-    URI_GEOM_TYPE_KTREE,
     URI_GEOM_TYPE_RIGID_BODY,
 )
-from rdflib import DCTERMS, RDF, Graph, URIRef
+from rdflib import RDF, Graph, URIRef
 from rdflib.namespace import SOSA
 
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, load_attr_has_config
@@ -55,8 +54,6 @@ class SceneInstanceModel(ModelBase):
     agent_models: dict[URIRef, dict[URIRef, ModelBase]]
     agent_sensors: dict[URIRef, dict[URIRef, SensorModel]]
     mappings: list[MappedModel]
-    mappings_by_target: dict[URIRef, list[MappedModel]]
-    located: set[URIRef]
 
     def __init__(
         self,
@@ -134,32 +131,25 @@ class SceneInstanceModel(ModelBase):
             for model in models.values()
             for mapping in get_model_mappings(model)
         ]
-        self.mappings_by_target = {}
-        for each in self.mappings:
-            self.mappings_by_target.setdefault(each.mapping.target_id, []).append(each)
-        self.located = {
-            each.mapping.model_id
-            for each in self.mappings
-            if (each.mapping.model_id, DCTERMS.source, None) in graph
-        }
 
     def mapped_model(
         self, body: URIRef, kinematic_tree: KinematicTreeModel | None
     ) -> MappedModel | None:
         """The mapping of the body, else its composing model's."""
-        own = self.mappings_by_target.get(body)
-        return own[0] if own else self.composing_model(body, kinematic_tree)
+        for each in self.mappings:
+            if each.mapping.target_id == body:
+                return each
+        return self.composing_model(body, kinematic_tree)
 
     def composing_model(
         self, body: URIRef, kinematic_tree: KinematicTreeModel | None
     ) -> MappedModel | None:
-        """The located tree mapping of the innermost tree holding the body."""
+        """The tree mapping of the innermost tree holding the body."""
         if kinematic_tree is None:
             return None
         for holding_tree in kinematic_tree.trees_holding(body):
-            for each in self.mappings_by_target.get(holding_tree.id, ()):
-                located = each.mapping.model_id in self.located
-                if located and each.mapping.target_type == URI_GEOM_TYPE_KTREE:
+            for each in self.mappings:
+                if each.mapping.target_id == holding_tree.id:
                     return each
         return None
 

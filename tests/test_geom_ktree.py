@@ -691,6 +691,8 @@ def test_tree_instances_are_distinct_but_identical(tmp_path):
     path.write_text(_dual_arm_scene())
 
     graph = create_scenex_model_graph(scenex_metamodel().model_from_file(path))
+    # the table's joints name the poses they put on the arms' frames
+    graph = [t for t in graph if "_on_table-pose" not in t[0]]
     prefix_a, prefix_b = "https://example.test/lab/arm1", "https://example.test/lab/arm2"
 
     def normalise(triple, prefix):

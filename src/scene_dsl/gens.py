@@ -17,8 +17,6 @@ from scene_dsl.dot import create_dot
 from scene_dsl.kdl_tree import build_kdl_trees
 from scene_dsl.rdf.scene import create_scene_model_graph
 from scene_dsl.rdf.scenex import create_scenex_model_graph
-from scene_dsl.rdf_parser.kinematics import kinematic_trees
-from scene_dsl.rdf_parser.scenex import scene_instances
 
 KDL_TEMPLATE = "templates/kdl.hpp.jinja2"
 
@@ -151,7 +149,7 @@ def scenex_dot_gen(metamodel, model, output_path, overwrite, debug, **kwargs):
 
 def kdl_header(graph: Graph, name: str, source: str) -> str:
     """The C++ header building the graph's KDL trees, in namespace NAME, naming SOURCE."""
-    trees = build_kdl_trees(graph, kinematic_trees(graph), scene_instances(graph))
+    trees = build_kdl_trees(graph)
 
     env = Environment(loader=FileSystemLoader(Path(__file__).parent), keep_trailing_newline=True)
     template = env.get_template(KDL_TEMPLATE)

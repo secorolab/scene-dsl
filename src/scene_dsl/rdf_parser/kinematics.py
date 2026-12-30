@@ -150,15 +150,15 @@ def resolve_pose(
     if path is None:
         return None
     coords = []
-    for pose, selected in get_pose_coords(graph, path):
+    for pose, inverted, selected in get_pose_coords(graph, path):
         if len(selected) != 1:
             raise ConstraintViolation(
                 "geometry",
                 f"Pose '{pose.id}' requires exactly one selected coordinate, found {len(selected)}",
             )
-        coords.append(selected[0])
-    unsampled = [coord for coord in coords if not is_sampled(coord, graph)]
-    return unsampled or compose_pose_coords(of_frame, coords, graph)
+        coords.append((selected[0], inverted))
+    unsampled = [coord for coord, _ in coords if not is_sampled(coord, graph)]
+    return unsampled or compose_pose_coords(coords, graph)
 
 
 @dataclass

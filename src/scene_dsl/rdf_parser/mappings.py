@@ -23,7 +23,7 @@ MAPPABLE_TYPES = {URI_GEOM_TYPE_RIGID_BODY, URI_GEOM_TYPE_KTREE}
 
 @dataclass
 class ModelMapping:
-    """What a model maps a body, tree or sensor to; a sensor mapping may name one quantity
+    """What a model maps a body, tree or sensor to; a sensor mapping names one quantity
     the sensor observes."""
 
     id: URIRef

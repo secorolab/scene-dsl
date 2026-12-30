@@ -101,16 +101,13 @@ class BodyMapping(ElementMapping):
 
 
 class SensorMapping(ElementMapping):
-    """States which entity in the model file provides a sensor's readings.
-
-    Either one entity provides all of them, or channels name an entity per observed quantity.
-    """
+    """States which entity in the model file provides each quantity a sensor observes."""
 
     sensor: SensorBase
     channels: list
 
-    def __init__(self, parent, sensor, channels, entity=None) -> None:
-        super().__init__(parent=parent, entity=entity)
+    def __init__(self, parent, sensor, channels) -> None:
+        super().__init__(parent=parent, entity=None)
         self.sensor = sensor
         self.channels = channels
 

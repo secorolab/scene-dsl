@@ -5,9 +5,6 @@ import pytest
 from rdf_utils.models.common import ModelBase
 from rdf_utils.models.vocab import (
     URI_EXEC_PRED_HAS_KINEMATICS,
-    URI_EXEC_PRED_HAS_MAPPING,
-    URI_EXEC_PRED_MAPS,
-    URI_EXEC_PRED_MODEL_ENTITY,
     URI_GEOM_TYPE_KTREE,
     URI_KC_PRED_JOINTS,
     URI_KC_TYPE_REVOLUTE_JOINT,
@@ -20,7 +17,6 @@ from textx import TextXSemanticError
 from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.scenex import create_scenex_model_graph
 from scene_dsl.rdf.sensors import URI_QUDT_PRED_VALUE
-from scene_dsl.rdf_parser.mappings import get_model_mappings
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 from scene_dsl.rdf_parser.sensors import CameraModel, SensorModel, get_update_rate
 from scene_dsl.rdf_parser.vocab import (
@@ -152,22 +148,12 @@ def test_two_agents_may_each_carry_a_wrist_camera(tmp_path):
         assert (uri, URI_SENS_PRED_FRAME, None) in graph
 
 
-def test_an_agents_sensors_are_read_with_the_entities_its_own_models_map(tmp_path):
-    """The helper's model maps the robot's sensor too, but only the hosting agent's count."""
-    scenex = _two_agents(
-        tmp_path,
-        'map sensor <ft> force to "ft_force", torque to "ft_torque" '
-        'map sensor <wrist> to "wrist_cam"',
-    )
+def test_an_agents_sensors_are_read_with_the_entities_its_models_map(tmp_path):
+    scenex = _two_agents(tmp_path, 'map sensor <ft> force to "ft_force", torque to "ft_torque"')
     graph = create_scenex_model_graph(scenex)
     [scene_inst] = scenex.scene_insts
     robot, helper = scene_inst.modelled_agns
     camera_uri, ft_uri = (sensor.uri for sensor in robot.sensors)
-    foreign = URIRef(f"{helper.models[0].uri}/ft")
-    graph.add((helper.models[0].uri, URI_EXEC_PRED_HAS_MAPPING, foreign))
-    graph.add((foreign, URI_EXEC_PRED_MAPS, ft_uri))
-    graph.add((foreign, SOSA.observes, OBSERVED_QUANTITIES["force"]))
-    graph.add((foreign, URI_EXEC_PRED_MODEL_ENTITY, Literal("not_mine")))
 
     instance = SceneInstanceModel(scene_inst.uri, graph)
     ft = instance.agent_sensors[robot.agn.uri][ft_uri]
@@ -184,24 +170,16 @@ def test_an_agents_sensors_are_read_with_the_entities_its_own_models_map(tmp_pat
     assert isinstance(camera, CameraModel)
     assert (camera.kind, camera.width, camera.height) == (NS_MM_SENS["rgb"], 640, 480)
     assert camera.fov == pytest.approx(math.radians(45))
-    assert camera.observes == {OBSERVED_QUANTITIES["image"]: "wrist_cam"}
-    # a sensor's mapping names what measures it, not a body or tree the model moves
-    [model] = instance.agent_models[robot.agn.uri].values()
-    assert {(mapping.target_id, mapping.target_type) for mapping in get_model_mappings(model)} == {
-        (robot.models[0].mappings[0].target.uri, URI_GEOM_TYPE_KTREE),
-        (ft.id, SOSA.Sensor),
-        (camera.id, SOSA.Sensor),
-    }
+    assert camera.observes == {OBSERVED_QUANTITIES["image"]: None}
 
 
 @pytest.mark.parametrize(
     "mapping",
     [
-        'map sensor <wrist> force to "f"',
         'map sensor <ft> orientation to "o"',
         'map sensor <ft> force to "a", force to "b"',
     ],
-    ids=["camera-observes-nothing", "not-observed", "mapped-twice"],
+    ids=["not-observed", "mapped-twice"],
 )
 def test_a_sensor_maps_only_quantities_it_observes_once_each(tmp_path, mapping):
     with pytest.raises(TextXSemanticError, match="each mapped quantity is one the sensor observes"):

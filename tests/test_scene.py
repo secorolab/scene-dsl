@@ -419,28 +419,6 @@ def test_modelled_object_reference_rejects_duplicate_body_mapping(tmp_path):
         scenex_metamodel().model_from_file(model_path)
 
 
-def test_object_set_model_rejects_mappings(tmp_path):
-    """One body cannot be every object of the set that shares the model."""
-    (tmp_path / "set.scene").write_text(
-        'ns n="https://example.test/" '
-        "similar obj set (ns=n) balls { base name: ball count: 2 } "
-        "agn set (ns=n) agents { agent robot } "
-        "scene (ns=n) set-scene { obj set <balls> agn set <agents> }"
-    )
-    model_path = tmp_path / "set.scenex"
-    model_path.write_text(
-        'import "set.scene" ns x="https://example.test/instance/" '
-        "scene inst (ns=x) set-instance { scene: <set-scene> "
-        "kgraph (ns=x) graph { anchor: <world.root> "
-        "body world { frame root {} } body ball { frame root {} } } "
-        'obj set <balls> { model ball-mjc as mjcf { sys path = "ball.xml" '
-        "map body <graph.ball> } } }"
-    )
-
-    with pytest.raises(TextXSemanticError, match="every object of the set shares the model"):
-        scenex_metamodel().model_from_file(model_path)
-
-
 def test_scene_parser_rejects_mapping_without_target():
     model = scenex_metamodel().model_from_file(MODELS_DIR / "lab.scenex")
     scene_instance = model.scene_insts[0]

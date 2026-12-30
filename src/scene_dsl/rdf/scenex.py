@@ -131,7 +131,7 @@ def add_element_model(
     # the model itself. What it maps says its kind, so it needs no type of its own.
     for mapping in elem_model.mappings:
         target = mapping.target
-        if isinstance(mapping, SensorMapping) and mapping.channels:
+        if isinstance(mapping, SensorMapping):
             # a model may give each observed quantity an element of its own
             for channel in mapping.channels:
                 channel_uri = URIRef(f"{mapping.uri}/{channel.measure}")

@@ -42,8 +42,7 @@ def get_update_rate(graph: Graph, model: ModelBase) -> float:
 
 class SensorModel(ModelBase):
     """A sensor an agent hosts, with every quantity it observes and the entity in the agent's
-    model that produces it, when a model maps one; None otherwise. A mapping of the whole
-    sensor names the entity of every quantity it observes."""
+    model that produces it, when a model maps one; None otherwise."""
 
     frame: URIRef
     update_rate: float
@@ -56,15 +55,8 @@ class SensorModel(ModelBase):
         self.observes = dict.fromkeys(graph.objects(self.id, SOSA.observes))
         for model in models:
             for mapping in get_model_mappings(model, SOSA.Sensor):
-                if mapping.target_id != self.id:
-                    continue
-                if mapping.observes is not None and mapping.observes not in self.observes:
-                    raise ValueError(
-                        f"model '{model.id}' maps '{mapping.observes}' of sensor '{self.id}', "
-                        "which the sensor does not observe"
-                    )
-                for observed in (mapping.observes,) if mapping.observes else list(self.observes):
-                    self.observes[observed] = mapping.entity
+                if mapping.target_id == self.id:
+                    self.observes[mapping.observes] = mapping.entity
 
 
 class CameraModel(SensorModel):

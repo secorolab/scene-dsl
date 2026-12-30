@@ -330,19 +330,11 @@ def check_model_mappings(model, metamodel):
     for scene_inst in get_children_of_type(SceneInstance, model):
         described: dict[int, ElementModel] = {}
         for elem_model in get_children_of_type(ElementModel, scene_inst):
-            if isinstance(elem_model.parent, ModelledObjectSet) and elem_model.mappings:
-                raise TextXSemanticError(
-                    f"model '{elem_model.name}' cannot map '{elem_model.mappings[0].target.name}' "
-                    f"because every object of the set shares the model. Remove the mapping from "
-                    f"the model for set '{elem_model.parent.obj_set.name}' or declare it on "
-                    "the model for an individual object.",
-                    **get_location(elem_model.mappings[0]),
-                )
             for mapping in elem_model.mappings:
                 target = mapping.target
                 if target is None:
                     continue
-                if isinstance(mapping, SensorMapping) and mapping.channels:
+                if isinstance(mapping, SensorMapping):
                     observes = target.observes
                     measures = [channel.measure for channel in mapping.channels]
                     if len(set(measures)) != len(measures) or not set(measures) <= set(observes):

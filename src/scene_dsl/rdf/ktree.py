@@ -79,8 +79,6 @@ from rdf_utils.models.vocab import (
 )
 from rdflib import RDF, XSD, Graph, Literal, URIRef
 
-from scene_dsl.classes.common import FloatVector
-from scene_dsl.classes.geom import OrientationCoord, PoseSpec, QuaternionOrientationSpec
 from scene_dsl.classes.ktree import (
     Actuation,
     FixedJoint,
@@ -320,27 +318,12 @@ def add_joint(graph: Graph, joint: JointBase) -> None:
     graph.add((joint.uri, RDF.type, URI_KC_TYPE_JOINT))
 
     if isinstance(joint, FixedJoint):
-        parent, child = joint.parent_frame, joint.child_frame
         graph.add((joint.uri, RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT))
-        graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, parent.uri))
-        graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, child.uri))
-        # A fixed joint's pose is stated between its two frames; unstated, they coincide.
-        if not any(pose.wrt is parent for pose in child.poses) and not any(
-            pose.wrt is child for pose in parent.poses
-        ):
-            identity = PoseSpec(
-                parent=child,
-                name=f"{joint.name}-pose",
-                wrt=parent,
-                position_spec=FloatVector(None, [0.0, 0.0, 0.0]),
-                length_unit="m",
-                orientation=OrientationCoord(
-                    None,
-                    "quat",
-                    QuaternionOrientationSpec(None, FloatVector(None, [0.0, 0.0, 0.0, 1.0])),
-                ),
-            )
-            add_pose(graph=graph, pose=identity)
+        graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, joint.parent_frame.uri))
+        graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, joint.child_frame.uri))
+        default_pose = joint.default_pose
+        if default_pose is not None:
+            add_pose(graph=graph, pose=default_pose)
         return
 
     if isinstance(joint, RevoluteJoint):

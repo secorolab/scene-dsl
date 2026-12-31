@@ -18,7 +18,14 @@ from scene_dsl.classes.common import (
     PackagePath,
     SystemPath,
 )
-from scene_dsl.classes.geom import Frame, FrameAxis, IDefaultFrame
+from scene_dsl.classes.geom import (
+    Frame,
+    FrameAxis,
+    IDefaultFrame,
+    OrientationCoord,
+    PoseSpec,
+    QuaternionOrientationSpec,
+)
 from scene_dsl.rdf_parser.shapes import PrimitiveShapeType, ShapeRole
 
 
@@ -418,6 +425,28 @@ class FixedJoint(JointBase):
         if self._uri is None:
             self._uri = self.namespace[self.scoped()]
         return self._uri
+
+    @property
+    def default_pose(self) -> PoseSpec | None:
+        """The identity pose of the child frame in the parent's, None when a pose between the two
+        is stated."""
+        parent, child = self.parent_frame, self.child_frame
+        if any(pose.wrt is parent for pose in child.poses) or any(
+            pose.wrt is child for pose in parent.poses
+        ):
+            return None
+        return PoseSpec(
+            parent=child,
+            name=f"{self.name}-pose",
+            wrt=parent,
+            position_spec=FloatVector(None, [0.0, 0.0, 0.0]),
+            length_unit="m",
+            orientation=OrientationCoord(
+                None,
+                "quat",
+                QuaternionOrientationSpec(None, FloatVector(None, [0.0, 0.0, 0.0, 1.0])),
+            ),
+        )
 
 
 class RevoluteJoint(JointBase):

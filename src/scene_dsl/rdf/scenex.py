@@ -31,6 +31,7 @@ from rdf_utils.namespace import (
     NS_MM_SHAPES,
 )
 from rdflib import DCTERMS, RDF, Graph, Literal, URIRef
+from rdflib.namespace import SOSA
 from textx import get_metamodel, textx_isinstance
 
 from scene_dsl.classes.scenex import (
@@ -41,6 +42,7 @@ from scene_dsl.classes.scenex import (
     ModelledObject,
     ModelledObjectSet,
     SceneInstance,
+    SensorMapping,
     TreeMapping,
 )
 from scene_dsl.rdf.common import add_file_source, add_py_module_attr
@@ -53,6 +55,7 @@ from scene_dsl.rdf_parser.vocab import (
     NS_URDF,
     NS_USD,
     NS_XML,
+    OBSERVED_QUANTITIES,
     URI_BDD_PRED_OF_SCENE,
     URI_MJCF_MUJOCO,
     URI_URDF_ROBOT,
@@ -128,6 +131,15 @@ def add_element_model(
     # the model itself. What it maps says its kind, so it needs no type of its own.
     for mapping in elem_model.mappings:
         target = mapping.target
+        if isinstance(mapping, SensorMapping):
+            # a model may give each observed quantity an element of its own
+            for channel in mapping.channels:
+                channel_uri = URIRef(f"{mapping.uri}/{channel.measure}")
+                graph.add((elem_model.uri, URI_EXEC_PRED_HAS_MAPPING, channel_uri))
+                graph.add((channel_uri, URI_EXEC_PRED_MAPS, target.uri))
+                graph.add((channel_uri, URI_EXEC_PRED_MODEL_ENTITY, Literal(channel.entity)))
+                graph.add((channel_uri, SOSA.observes, OBSERVED_QUANTITIES[channel.measure]))
+            continue
         graph.add((elem_model.uri, URI_EXEC_PRED_HAS_MAPPING, mapping.uri))
         graph.add((mapping.uri, URI_EXEC_PRED_MAPS, target.uri))
         if mapping.entity is not None:

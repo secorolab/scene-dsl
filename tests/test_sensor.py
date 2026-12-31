@@ -1,4 +1,7 @@
+import math
+
 import numpy as np
+import pytest
 from rdf_utils.models.common import ModelBase
 from rdf_utils.models.vocab import (
     URI_EXEC_PRED_HAS_KINEMATICS,
@@ -9,24 +12,60 @@ from rdf_utils.models.vocab import (
 )
 from rdflib import RDF, XSD, Graph, Literal, URIRef
 from rdflib.namespace import SOSA
+from textx import TextXSemanticError
 
 from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.scenex import create_scenex_model_graph
-from scene_dsl.rdf.sensors import (
-    CAMERA_TYPES,
+from scene_dsl.rdf.sensors import URI_QUDT_PRED_VALUE
+from scene_dsl.rdf_parser.scenex import SceneInstanceModel
+from scene_dsl.rdf_parser.sensors import CameraModel, SensorModel, get_update_rate
+from scene_dsl.rdf_parser.vocab import (
+    NS_MM_SENS,
     OBSERVED_QUANTITIES,
-    URI_QUDT_PRED_VALUE,
     URI_SENS_PRED_CAMERA_KIND,
     URI_SENS_PRED_FIELD_OF_VIEW,
     URI_SENS_PRED_FRAME,
+    URI_SENS_PRED_UPDATE_RATE,
     URI_SENS_TYPE_CAMERA,
     URI_SENS_TYPE_FORCE_TORQUE_SENSOR,
     URI_SENS_TYPE_IMU,
 )
-from scene_dsl.rdf_parser.sensors import get_update_rate
-from scene_dsl.rdf_parser.vocab import URI_SENS_PRED_UPDATE_RATE
 
 from .test_common import MODELS_DIR
+
+TWO_AGENTS = """ns n = "https://example.test/"
+obj set (ns=n) objs { object cup }
+ws set (ns=n) wss { workspace table }
+agn set (ns=n) agns { agent robot, agent helper }
+scene (ns=n) s { obj set <objs> ws set <wss> agn set <agns> }
+"""
+TWO_AGENTS_INST = """import "two.scene"
+ns n = "https://example.test/"
+ktree (ns=n) r_tree { root: <r_body.r_wrist> body r_body { frame r_wrist { } } joints { } }
+ktree (ns=n) h_tree { root: <h_body.h_wrist> body h_body { frame h_wrist { } } joints { } }
+scene inst (ns=n) sx {
+    scene: <s>
+    agn <agns.robot> {
+        model r-mjc as mjcf { sys path = "r.xml" map tree <r_tree> MAPPINGS }
+        camera wrist { frame: <r_tree.r_body.r_wrist> type: rgb resolution: (640, 480)
+            fov: 45 deg update-rate: 30.0 Hz }
+        force-torque ft { frame: <r_tree.r_body.r_wrist> observes: force torque
+            update-rate: 500.0 Hz }
+    }
+    agn <agns.helper> {
+        model h-mjc as mjcf { sys path = "h.xml" map tree <h_tree> }
+        camera wrist { frame: <h_tree.h_body.h_wrist> type: rgb resolution: (640, 480)
+            fov: 1.2 rad update-rate: 30.0 Hz }
+    }
+}
+"""
+
+
+def _two_agents(tmp_path, mappings=""):
+    (tmp_path / "two.scene").write_text(TWO_AGENTS)
+    path = tmp_path / "two.scenex"
+    path.write_text(TWO_AGENTS_INST.replace("MAPPINGS", mappings))
+    return scenex_metamodel().model_from_file(path)
 
 
 def test_lab_scenex_agent_tree_link_and_sensors_emit_rdf():
@@ -72,7 +111,7 @@ def test_lab_scenex_agent_tree_link_and_sensors_emit_rdf():
         )
 
     assert (sensor.uri, RDF.type, URI_SENS_TYPE_CAMERA) in graph
-    assert (sensor.uri, URI_SENS_PRED_CAMERA_KIND, CAMERA_TYPES[sensor.cam_type]) in graph
+    assert (sensor.uri, URI_SENS_PRED_CAMERA_KIND, NS_MM_SENS[sensor.cam_type]) in graph
     assert (
         graph.value(sensor.uri, URI_SENS_PRED_FIELD_OF_VIEW),
         RDF.type,
@@ -81,7 +120,7 @@ def test_lab_scenex_agent_tree_link_and_sensors_emit_rdf():
 
     assert (ft_sensor.uri, RDF.type, URI_SENS_TYPE_FORCE_TORQUE_SENSOR) in graph
     assert (imu_sensor.uri, RDF.type, URI_SENS_TYPE_IMU) in graph
-    for platform_sensor in (ft_sensor, imu_sensor):
+    for platform_sensor in (sensor, ft_sensor, imu_sensor):
         for observed in platform_sensor.observes:
             assert (
                 platform_sensor.uri,
@@ -100,39 +139,48 @@ def test_get_update_rate_accepts_direct_literal_without_model_type():
 
 def test_two_agents_may_each_carry_a_wrist_camera(tmp_path):
     """A sensor is scoped by its agent, so one name serves every robot that has one."""
-    (tmp_path / "two.scene").write_text(
-        """ns n = "https://example.test/"
-obj set (ns=n) objs { object cup }
-ws set (ns=n) wss { workspace table }
-agn set (ns=n) agns { agent robot, agent helper }
-scene (ns=n) s { obj set <objs> ws set <wss> agn set <agns> }
-"""
-    )
-    path = tmp_path / "two.scenex"
-    path.write_text(
-        """import "two.scene"
-ns n = "https://example.test/"
-ktree (ns=n) r_tree { root: <r_body.r_wrist> body r_body { frame r_wrist { } } joints { } }
-ktree (ns=n) h_tree { root: <h_body.h_wrist> body h_body { frame h_wrist { } } joints { } }
-scene inst (ns=n) sx {
-    scene: <s>
-    agn <agns.robot> {
-        model r-mjc as mjcf {sys path = "r.xml" map tree <r_tree> }
-        camera wrist { frame: <r_tree.r_body.r_wrist> type: rgb resolution: (640, 480)
-            fov: 1.2 rad update-rate: 30.0 Hz }
-    }
-    agn <agns.helper> {
-        model h-mjc as mjcf {sys path = "h.xml" map tree <h_tree> }
-        camera wrist { frame: <h_tree.h_body.h_wrist> type: rgb resolution: (640, 480)
-            fov: 1.2 rad update-rate: 30.0 Hz }
-    }
-}
-"""
-    )
-    model = scenex_metamodel().model_from_file(path)
+    model = _two_agents(tmp_path)
     graph = create_scenex_model_graph(model)
     cams = {a.agn.name: a.sensors[0].uri for a in model.scene_insts[0].modelled_agns}
     assert cams["robot"] == URIRef("https://example.test/sx/robot/wrist")
     assert cams["helper"] == URIRef("https://example.test/sx/helper/wrist")
     for uri in cams.values():
         assert (uri, URI_SENS_PRED_FRAME, None) in graph
+
+
+def test_an_agents_sensors_are_read_with_the_entities_its_models_map(tmp_path):
+    scenex = _two_agents(tmp_path, 'map sensor <ft> force to "ft_force", torque to "ft_torque"')
+    graph = create_scenex_model_graph(scenex)
+    [scene_inst] = scenex.scene_insts
+    robot, helper = scene_inst.modelled_agns
+    camera_uri, ft_uri = (sensor.uri for sensor in robot.sensors)
+
+    instance = SceneInstanceModel(scene_inst.uri, graph)
+    ft = instance.agent_sensors[robot.agn.uri][ft_uri]
+    camera = instance.agent_sensors[robot.agn.uri][camera_uri]
+
+    assert set(instance.agent_sensors[helper.agn.uri]) == {helper.sensors[0].uri}
+    assert type(ft) is SensorModel
+    assert ft.frame == robot.sensors[1].frame.uri
+    assert ft.update_rate == 500.0
+    assert ft.observes == {
+        OBSERVED_QUANTITIES["force"]: "ft_force",
+        OBSERVED_QUANTITIES["torque"]: "ft_torque",
+    }
+    assert isinstance(camera, CameraModel)
+    assert (camera.kind, camera.width, camera.height) == (NS_MM_SENS["rgb"], 640, 480)
+    assert camera.fov == pytest.approx(math.radians(45))
+    assert camera.observes == {OBSERVED_QUANTITIES["image"]: None}
+
+
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        'map sensor <ft> orientation to "o"',
+        'map sensor <ft> force to "a", force to "b"',
+    ],
+    ids=["not-observed", "mapped-twice"],
+)
+def test_a_sensor_maps_only_quantities_it_observes_once_each(tmp_path, mapping):
+    with pytest.raises(TextXSemanticError, match="each mapped quantity is one the sensor observes"):
+        _two_agents(tmp_path, mapping)

@@ -4,12 +4,8 @@ from rdf_utils.models.vocab import (
     URI_QUDT_PRED_QUANTITY_KIND,
     URI_QUDT_PRED_UNIT,
     URI_QUDT_PRED_VALUE,
-    URI_QUDT_QK_ANG_VEL,
     URI_QUDT_QK_ANGLE,
-    URI_QUDT_QK_FORCE,
     URI_QUDT_QK_FREQ,
-    URI_QUDT_QK_LIN_ACCEL,
-    URI_QUDT_QK_TORQUE,
     URI_QUDT_TYPE_QUANTITY,
 )
 from rdf_utils.namespace import NS_MM_QUDT_UNIT
@@ -18,25 +14,19 @@ from rdflib.namespace import SOSA
 
 from scene_dsl.classes.sensors import CameraSensorSpec, ForceTorqueSensorSpec, ImuSensorSpec
 from scene_dsl.rdf.geom import ANGLE_UNITS
-from scene_dsl.rdf_parser.vocab import NS_MM_SENS, URI_SENS_PRED_UPDATE_RATE
-
-URI_SENS_PRED_CAMERA_KIND = NS_MM_SENS["camera-kind"]
-URI_SENS_PRED_FIELD_OF_VIEW = NS_MM_SENS["field-of-view"]
-URI_SENS_PRED_FRAME = NS_MM_SENS["frame"]
-URI_SENS_PRED_RESOLUTION_HEIGHT = NS_MM_SENS["resolution-height"]
-URI_SENS_PRED_RESOLUTION_WIDTH = NS_MM_SENS["resolution-width"]
-URI_SENS_TYPE_CAMERA = NS_MM_SENS["Camera"]
-URI_SENS_TYPE_FORCE_TORQUE_SENSOR = NS_MM_SENS["ForceTorqueSensor"]
-URI_SENS_TYPE_IMU = NS_MM_SENS["IMU"]
-
-CAMERA_TYPES = {"rgb": NS_MM_SENS["rgb"], "depth": NS_MM_SENS["depth"], "rgbd": NS_MM_SENS["rgbd"]}
-OBSERVED_QUANTITIES = {
-    "force": URI_QUDT_QK_FORCE,
-    "torque": URI_QUDT_QK_TORQUE,
-    "angular-velocity": URI_QUDT_QK_ANG_VEL,
-    "linear-acceleration": URI_QUDT_QK_LIN_ACCEL,
-    "orientation": NS_MM_SENS["orientation"],
-}
+from scene_dsl.rdf_parser.vocab import (
+    NS_MM_SENS,
+    OBSERVED_QUANTITIES,
+    URI_SENS_PRED_CAMERA_KIND,
+    URI_SENS_PRED_FIELD_OF_VIEW,
+    URI_SENS_PRED_FRAME,
+    URI_SENS_PRED_RESOLUTION_HEIGHT,
+    URI_SENS_PRED_RESOLUTION_WIDTH,
+    URI_SENS_PRED_UPDATE_RATE,
+    URI_SENS_TYPE_CAMERA,
+    URI_SENS_TYPE_FORCE_TORQUE_SENSOR,
+    URI_SENS_TYPE_IMU,
+)
 
 
 def _add_quantity(
@@ -64,12 +54,14 @@ def add_sensors(graph: Graph, agn_model) -> None:
             unit=NS_MM_QUDT_UNIT["HZ"],
             quantity_kind=URI_QUDT_QK_FREQ,
         )
+        for observed in sensor.observes:
+            graph.add((sensor.uri, SOSA.observes, OBSERVED_QUANTITIES[observed]))
 
         if isinstance(sensor, CameraSensorSpec):
             fov_uri = URIRef(f"{sensor.uri}/field-of-view")
             width, height = sensor.resolution.as_width_height()
             graph.add((sensor.uri, RDF.type, URI_SENS_TYPE_CAMERA))
-            graph.add((sensor.uri, URI_SENS_PRED_CAMERA_KIND, CAMERA_TYPES[sensor.cam_type]))
+            graph.add((sensor.uri, URI_SENS_PRED_CAMERA_KIND, NS_MM_SENS[sensor.cam_type]))
             graph.add(
                 (sensor.uri, URI_SENS_PRED_RESOLUTION_WIDTH, Literal(width, datatype=XSD.integer))
             )
@@ -92,6 +84,3 @@ def add_sensors(graph: Graph, agn_model) -> None:
             graph.add((sensor.uri, RDF.type, URI_SENS_TYPE_IMU))
         else:
             raise TypeError(f"Unsupported sensor type: {sensor}")
-
-        for observed in sensor.observes:
-            graph.add((sensor.uri, SOSA.observes, OBSERVED_QUANTITIES[observed]))

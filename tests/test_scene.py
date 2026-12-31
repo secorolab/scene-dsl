@@ -21,8 +21,9 @@ from scene_dsl.classes.common import IHasNamespace, PackagePath
 from scene_dsl.langs import scene_metamodel, scenex_metamodel
 from scene_dsl.rdf.scene import create_scene_model_graph
 from scene_dsl.rdf.scenex import URI_MJCF_MUJOCO, create_scenex_model_graph
+from scene_dsl.rdf_parser.mappings import get_model_mappings
 from scene_dsl.rdf_parser.scene import SceneModel
-from scene_dsl.rdf_parser.scenex import SceneInstanceModel, get_kinematic_mappings
+from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 from scene_dsl.rdf_parser.vocab import URI_BDD_TYPE_SCENE, URI_USD_STAGE
 
 from .test_common import MODELS_DIR
@@ -461,7 +462,7 @@ def test_object_set_without_body_mappings_returns_none():
     assert parsed.models == {}
     assert all(
         not any(
-            get_kinematic_mappings(resource, URI_GEOM_TYPE_RIGID_BODY)
+            get_model_mappings(resource, URI_GEOM_TYPE_RIGID_BODY)
             for resource in parsed.object_models[modelled.obj.uri].values()
         )
         for modelled in scene_instance.modelled_objs

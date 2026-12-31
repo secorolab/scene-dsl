@@ -24,7 +24,7 @@ KDL::RigidBodyInertia({{ inertia.mass }}, {{ vector(inertia.com) }},
 {%- endmacro -%}
 
 {%- macro segment(segment) -%}
-{%- set q = segment.transform.rotation -%}
+{%- set q = segment.transform.rotation.as_quat() -%}
 KDL::Segment("{{ segment.name }}",
             {{ joint(segment.joint) }},
             KDL::Frame(KDL::Rotation::Quaternion({{ q[0] }}, {{ q[1] }}, {{ q[2] }}, {{ q[3] }}), {{ vector(segment.transform.translation) }}),

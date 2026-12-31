@@ -6,25 +6,19 @@ each body under the tree that defines it, every joint directed the way the walk 
 root settled it, and the bodies a graph places without articulating.
 """
 
-from rdf_utils.models.vocab import (
-    URI_ENV_PRED_HAS_OBJ_MODEL,
-    URI_ENV_PRED_OF_OBJ,
-    URI_ENV_TYPE_MOD_OBJ,
-    URI_EXEC_PRED_HAS_MAPPING,
-    URI_EXEC_PRED_MAPS,
-)
+from collections.abc import Sequence
+
 from rdflib import Graph, URIRef
 from rdflib.namespace import split_uri
 
-from scene_dsl.rdf_parser.common import ensure_one_obj_uri
 from scene_dsl.rdf_parser.kinematics import (
+    ComposedTree,
     KinematicGraphModel,
     KinematicTreeModel,
     RevoluteJointModel,
     kinematic_graphs,
-    typed,
-    uris,
 )
+from scene_dsl.rdf_parser.scenex import scene_instances
 
 _FILL = {True: "#e8f0fe", False: "#ffffff"}  # keyed by 'is on a serial chain'
 
@@ -43,21 +37,13 @@ def _frame_node(frame: URIRef, body: URIRef, owner: URIRef) -> str:
 
 
 def _stands_for(graph: Graph) -> dict[URIRef, str]:
-    """The scene object each body stands for, where a model maps one to it.
-
-    Body <- mapping <- model <- the modelled object naming it, which is the only way round:
-    a mapping states what it maps, and the object states what models it.
-    """
-    labels = {}
-    for modelled in typed(graph.subjects(URI_ENV_PRED_OF_OBJ, None), URI_ENV_TYPE_MOD_OBJ, graph):
-        obj = ensure_one_obj_uri(graph=graph, subject=modelled, predicate=URI_ENV_PRED_OF_OBJ)
-        for model in uris(graph.objects(modelled, URI_ENV_PRED_HAS_OBJ_MODEL)):
-            mappings = tuple(uris(graph.objects(modelled, URI_EXEC_PRED_HAS_MAPPING)))
-            for mapping in mappings or uris(graph.objects(model, URI_EXEC_PRED_HAS_MAPPING)):
-                for body in uris(graph.objects(mapping, URI_EXEC_PRED_MAPS)):
-                    if obj is not None:
-                        labels[body] = split_uri(obj)[1]
-    return labels
+    """The scene object each body stands for, where a model maps one to it."""
+    return {
+        each.mapping.target_id: split_uri(each.element)[1]
+        for instance in scene_instances(graph)
+        for each in instance.mappings
+        if each.element in instance.object_models
+    }
 
 
 def _label(body: URIRef, stands_for: dict[URIRef, str]) -> str:
@@ -105,7 +91,7 @@ def _cluster(
     on_chain: set[URIRef],
     stands_for: dict[URIRef, str],
     tips: dict[URIRef, URIRef],
-    nested: dict[URIRef, tuple[URIRef, ...]],
+    composed_trees: Sequence[ComposedTree],
     lines: list,
     depth: int,
     prefix: str,
@@ -130,8 +116,18 @@ def _cluster(
                         f'{pad}  "{_frame_node(frame, body, owner)}" [label="{split_uri(frame)[1]}", '
                         f'style="rounded,dashed,filled", fillcolor="{_FILL[True]}"];'
                     )
-    for sub in nested.get(node, ()):
-        _cluster(sub, owners, on_chain, stands_for, tips, nested, lines, depth + 1, f"{path}/")
+    for composed_tree in composed_trees:
+        _cluster(
+            composed_tree.id,
+            owners,
+            on_chain,
+            stands_for,
+            tips,
+            composed_tree.composes,
+            lines,
+            depth + 1,
+            f"{path}/",
+        )
     lines.append(f"{pad}}}")
 
 
@@ -176,7 +172,9 @@ def create_dot(graph: Graph) -> str:
         owners = _owners(kgraph)
         on_chain = {body for tree in kgraph.trees for body in _chain_bodies(tree)}
         tips = {frame: body for tree in kgraph.trees for frame, body in _tip_frames(tree).items()}
-        _cluster(kgraph.id, owners, on_chain, stands_for, tips, kgraph.nested_trees, lines, 1, "")
+        _cluster(
+            kgraph.id, owners, on_chain, stands_for, tips, kgraph.trees_under_graph, lines, 1, ""
+        )
         for tree in kgraph.trees:
             _edges(tree, owners, on_chain, _tip_frames(tree), lines)
     lines.append("}")

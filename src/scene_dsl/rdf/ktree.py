@@ -41,6 +41,7 @@ from rdf_utils.models.vocab import (
     URI_KC_EXT_PRED_ROOT,
     URI_KC_EXT_PRED_TIP,
     URI_KC_EXT_PRED_UPPER,
+    URI_KC_EXT_TYPE_FIXED_JOINT,
     URI_KC_EXT_TYPE_JOINT_COUPLING,
     URI_KC_EXT_TYPE_JOINT_LIMIT,
     URI_KC_EXT_TYPE_SCLERONOMIC,
@@ -92,6 +93,7 @@ from scene_dsl.classes.ktree import (
 from scene_dsl.rdf.geom import (
     ANGLE_UNITS,
     add_frame,
+    add_pose,
     add_position_coord,
 )
 from scene_dsl.rdf.shapes import add_shape
@@ -316,8 +318,12 @@ def add_joint(graph: Graph, joint: JointBase) -> None:
     graph.add((joint.uri, RDF.type, URI_KC_TYPE_JOINT))
 
     if isinstance(joint, FixedJoint):
+        graph.add((joint.uri, RDF.type, URI_KC_EXT_TYPE_FIXED_JOINT))
         graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, joint.parent_frame.uri))
         graph.add((joint.uri, URI_KC_PRED_BETWEEN_ATTACHMENTS, joint.child_frame.uri))
+        default_pose = joint.default_pose
+        if default_pose is not None:
+            add_pose(graph=graph, pose=default_pose)
         return
 
     if isinstance(joint, RevoluteJoint):
